@@ -11,8 +11,8 @@ final class Client
     private string $base;
     private string $key;
 
-    /** @param int $timeout seconds; Deplo itself answers within about 10 */
-    public function __construct(array $params, private int $timeout = 15)
+    /** @param ?int $timeout seconds, when someone is looking at a page; Deplo itself answers within about 10 */
+    public function __construct(array $params, private ?int $timeout = null)
     {
         $host = preg_replace('~^https?://|/.*$~', '', trim(($params['serverhostname'] ?? '') ?: ($params['serverip'] ?? '')));
         $this->key = trim($params['serverpassword'] ?? '');
@@ -34,8 +34,8 @@ final class Client
     public function call(string $action, string $expected, string $method, string $path, ?array $body = null): array
     {
         $json = $body === null ? '' : json_encode((object) $body, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        // The night job of WHMCS can wait out a full minute, a person looking at a page cannot.
-        $patience = PHP_SAPI === 'cli' ? 60 : 10;
+        // The night job of WHMCS can wait out a full minute, a person cannot.
+        $patience = $this->timeout !== null ? 0 : (PHP_SAPI === 'cli' ? 60 : 10);
         for ($attempt = 1; ; $attempt++) {
             [$status, $answer, $retryAfter, $failure] = $this->send($method, $path, $json);
             $this->log($action, "$method {$this->base}$path\n$json", $status ? "HTTP $status\n$answer" : $failure, str_ends_with($path, '-link'));
@@ -78,7 +78,7 @@ final class Client
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
             CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT => $this->timeout,
+            CURLOPT_TIMEOUT => $this->timeout ?? 15,
             CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $this->key, 'Accept: application/json', 'Content-Type: application/json'],
             CURLOPT_HEADERFUNCTION => function ($http, string $line) use (&$retryAfter): int {
                 if (preg_match('~^Retry-After:\s*(\d+)~i', $line, $found)) {

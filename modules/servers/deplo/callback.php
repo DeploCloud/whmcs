@@ -2,10 +2,9 @@
 // The callback address to give to Deplo: https://<whmcs>/modules/servers/deplo/callback.php
 
 require_once __DIR__ . '/../../../init.php';
-require_once __DIR__ . '/lib/DeploError.php';
-require_once __DIR__ . '/lib/Client.php';
-require_once __DIR__ . '/lib/Service.php';
-require_once __DIR__ . '/lib/Callback.php';
+foreach (['DeploError', 'Client', 'Texts', 'Service', 'Callback'] as $class) {
+    require_once __DIR__ . "/lib/$class.php";
+}
 
 [$status, $message] = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? Deplo\Whmcs\Callback::receive((string) file_get_contents('php://input'), $_SERVER['HTTP_X_DEPLO_SIGNATURE'] ?? '', time())

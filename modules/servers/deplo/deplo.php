@@ -5,13 +5,15 @@ if (!defined('WHMCS')) {
     die('This file cannot be accessed directly');
 }
 
-require_once __DIR__ . '/lib/DeploError.php';
-require_once __DIR__ . '/lib/Client.php';
-require_once __DIR__ . '/lib/Service.php';
+foreach (['DeploError', 'Client', 'Texts', 'Service', 'Customer', 'Callback'] as $class) {
+    require_once __DIR__ . "/lib/$class.php";
+}
 
+use Deplo\Whmcs\Callback;
 use Deplo\Whmcs\Client;
 use Deplo\Whmcs\DeploError;
 use Deplo\Whmcs\Service;
+use Deplo\Whmcs\Texts;
 use WHMCS\Database\Capsule;
 
 function deplo_MetaData(): array
@@ -76,7 +78,7 @@ function deplo_CreateAccount(array $params): string
         if ($service['state'] !== 'active') {
             throw new DeploError(match ($service['state']) {
                 'provisioning' => 'Deplo is preparing this service. It becomes active by itself in a few minutes: there is nothing to do.',
-                'failed' => 'Deplo could not create this service: ' . ($service['error']['message'] ?? 'no reason given') . ' Try again from the Services page of Deplo.',
+                'failed' => 'Deplo could not create this service: ' . ($service['error']['message'] ?? 'no reason given') . ' Run Create again to retry.',
                 'suspended' => 'This service already exists in Deplo and is suspended.',
                 default => 'This service is already closed in Deplo. Make a new order.',
             });
@@ -91,6 +93,7 @@ function deplo_SuspendAccount(array $params): string
         $site = rtrim((string) (localAPI('GetConfigurationValue', ['setting' => 'SystemURL'])['value'] ?? ''), '/');
         $link = str_starts_with($site, 'https://') ? ['pay_url' => "$site/clientarea.php?action=invoices"] : [];
         (new Client($params))->call('SuspendAccount', 'state', 'POST', Service::path($params, 'suspend'), $link);
+        Callback::billingAsked((int) $params['serviceid']);
     });
 }
 
@@ -98,6 +101,7 @@ function deplo_UnsuspendAccount(array $params): string
 {
     return Service::command('UnsuspendAccount', function () use ($params) {
         (new Client($params))->call('UnsuspendAccount', 'state', 'POST', Service::path($params, 'unsuspend'));
+        Callback::billingAsked((int) $params['serviceid']);
     });
 }
 
@@ -105,6 +109,7 @@ function deplo_TerminateAccount(array $params): string
 {
     return Service::command('TerminateAccount', function () use ($params) {
         (new Client($params))->call('TerminateAccount', 'state', 'POST', Service::path($params, 'terminate'));
+        Callback::billingAsked((int) $params['serviceid']);
     });
 }
 
@@ -118,7 +123,16 @@ function deplo_ChangePackage(array $params): string
 
 function deplo_AdminCustomButtonArray(): array
 {
-    return ['Resend activation link' => 'ResendActivationLink'];
+    return ['Resend activation link' => 'ResendActivationLink', 'Cancel the closure' => 'CancelTermination'];
+}
+
+function deplo_CancelTermination(array $params): string
+{
+    return Service::command('CancelTermination', function () use ($params) {
+        (new Client($params))->call('CancelTermination', 'state', 'POST', Service::path($params, 'cancel-termination'));
+        Callback::billingAsked((int) $params['serviceid']);
+        Service::whmcs('UpdateClientProduct', ['serviceid' => (int) $params['serviceid'], 'status' => 'Suspended']);
+    });
 }
 
 function deplo_ResendActivationLink(array $params): string
@@ -129,7 +143,7 @@ function deplo_ResendActivationLink(array $params): string
             return;
         }
         try {
-            Service::emailActivationLink((int) $params['serviceid'], $link['url']);
+            Service::emailActivationLink((int) $params['serviceid'], $link['url'], $params['clientsdetails']['language'] ?? null);
         } catch (DeploError $e) {
             throw new DeploError('The link is ready but WHMCS could not send the email. ' . $e->getMessage());
         }
@@ -151,33 +165,33 @@ function deplo_ServiceSingleSignOn(array $params): array
     if ($result === 'success' && $url !== '') {
         return ['success' => true, 'redirectTo' => $url];
     }
+    $texts = Texts::for($params['clientsdetails']['language'] ?? null);
     return ['success' => false, 'errorMsg' => match ($problem) {
-        'service_not_ready' => 'Your service is still being prepared. Please try again in a few minutes.',
-        'service_closed' => 'This service is closed.',
-        default => 'We cannot open your panel right now. Please try again in a few minutes, or contact us.',
+        'service_not_ready' => $texts['enter_not_ready'],
+        'service_closed' => $texts['enter_closed'],
+        default => $texts['enter_failed'],
     }];
 }
 
 function deplo_ClientArea(array $params): array
 {
-    $vars = ['deplo_state' => '', 'deplo_url' => '', 'deplo_ips' => '', 'deplo_can_enter' => false, 'deplo_message' => '', 'deplo_service_id' => (int) $params['serviceid']];
-    $result = Service::command('ClientArea', function () use ($params, &$vars) {
+    $texts = Texts::for($params['clientsdetails']['language'] ?? null);
+    $vars = [
+        'deplo_state' => '', 'deplo_url' => '', 'deplo_ips' => '', 'deplo_can_enter' => false, 'deplo_message' => '',
+        'deplo_service_id' => (int) $params['serviceid'], 'deplo_text' => $texts,
+    ];
+    $result = Service::command('ClientArea', function () use ($params, $texts, &$vars) {
         $service = (new Client($params, 5))->call('ClientArea', 'state', 'GET', Service::path($params));
         $vars = [
-            'deplo_state' => Service::state($service),
+            'deplo_state' => Service::state($service, $texts),
             'deplo_url' => Service::url($service['url'] ?? ''),
             'deplo_ips' => Service::ips($service),
             'deplo_can_enter' => in_array($service['state'], ['active', 'suspended'], true),
-            'deplo_message' => match ($service['state']) {
-                'provisioning' => 'We are preparing your service. It takes a few minutes.',
-                'suspended' => 'Your service is suspended. Your data is safe.',
-                'failed' => 'We could not prepare your service. We are looking into it.',
-                default => '',
-            },
+            'deplo_message' => $texts['about_' . $service['state']] ?? '',
         ] + $vars;
     });
     if ($result !== 'success') {
-        $vars['deplo_message'] = 'We cannot show the state of your service right now. Please try again in a few minutes.';
+        $vars['deplo_message'] = $texts['state_unknown'];
     }
     return ['templatefile' => 'clientarea', 'vars' => $vars];
 }
@@ -191,7 +205,7 @@ function deplo_AdminServicesTabFields(array $params): array
         $service = (new Client($params, 5))->call('AdminServicesTabFields', 'state', 'GET', Service::path($params));
         $url = Service::url($service['url'] ?? '');
         $fields = [
-            'State' => $text(Service::state($service)),
+            'State' => $text(Service::state($service, Texts::for('english'))),
             'Address' => $link($url, $url),
             'IP addresses' => $text(Service::ips($service)),
             'Team' => $text($service['team'] ?? null),

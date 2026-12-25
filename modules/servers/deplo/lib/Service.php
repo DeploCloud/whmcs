@@ -5,14 +5,6 @@ namespace Deplo\Whmcs;
 /** What the functions of the module share: how a WHMCS service is told to Deplo, and back. */
 final class Service
 {
-    private const LOCALES = [
-        'english' => 'en', 'italian' => 'it', 'spanish' => 'es', 'german' => 'de', 'french' => 'fr', 'portuguese-br' => 'pt-BR',
-    ];
-    private const STATES = [
-        'provisioning' => 'In preparation', 'active' => 'Active', 'suspended' => 'Suspended',
-        'closing' => 'Closing', 'deleted' => 'Closed', 'failed' => 'Creation failed',
-    ];
-
     /** Runs a WHMCS command, which answers "success" or a message for the staff. */
     public static function command(string $action, callable $work): string
     {
@@ -36,19 +28,12 @@ final class Service
 
     public static function creation(array $params): array
     {
-        $client = $params['clientsdetails'];
-        $text = fn (string $value): string => trim(html_entity_decode($value, ENT_QUOTES));
-        $locale = self::LOCALES[strtolower($client['language'] ?? '')] ?? null;
         $domain = trim($params['domain'] ?? '');
         $addons = self::addons($params);
         return [
             'order_id' => self::id($params),
             'product' => self::product($params),
-            'customer' => [
-                'id' => (string) $params['userid'],
-                'name' => $text($client['firstname'] . ' ' . $client['lastname']),
-                'email' => $text($client['email']),
-            ] + ($locale ? ['locale' => $locale] : []),
+            'customer' => Customer::creation($params),
         ] + ($addons ? ['addons' => $addons] : []) + ($domain === '' ? [] : ['domain' => $domain]);
     }
 
@@ -57,9 +42,9 @@ final class Service
         return ['product' => self::product($params), 'addons' => (object) self::addons($params)];
     }
 
-    public static function state(array $service): string
+    public static function state(array $service, array $texts): string
     {
-        return self::STATES[$service['state']] ?? (string) $service['state'];
+        return $texts[$service['state']] ?? (string) $service['state'];
     }
 
     public static function ips(array $service): string
@@ -81,15 +66,16 @@ final class Service
         self::whmcs('UpdateClientProduct', ['serviceid' => $serviceId] + $change);
     }
 
-    public static function emailActivationLink(int $serviceId, string $url): void
+    public static function emailActivationLink(int $serviceId, string $url, ?string $language): void
     {
+        $texts = Texts::for($language);
         self::whmcs('SendEmail', [
             'id' => $serviceId,
             'customtype' => 'product',
-            'customsubject' => 'Choose your password',
-            'custommessage' => '<p>Hello,</p><p>open this link to choose your password and enter your service:</p>'
+            'customsubject' => $texts['email_subject'],
+            'custommessage' => "<p>{$texts['email_open']}</p>"
                 . '<p><a href="{$deplo_activation_url}">{$deplo_activation_url}</a></p>'
-                . '<p>The link works only once. If it has expired, ask us for a new one.</p>',
+                . "<p>{$texts['email_once']}</p>",
             'customvars' => base64_encode(serialize(['deplo_activation_url' => $url])),
         ]);
     }

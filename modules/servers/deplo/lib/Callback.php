@@ -9,6 +9,12 @@ final class Callback
 {
     private const TOLERANCE = 300;
     private const TABLE = 'mod_deplo_events';
+    /** Events can arrive late: these count only if nothing newer of these types is known. */
+    private const OVERRULED_BY = [
+        'service.state_changed' => ['service.state_changed', 'service.deleted', 'billing'],
+        'service.address_changed' => ['service.address_changed'],
+    ];
+    private const STATUSES = ['suspended' => 'Suspended', 'active' => 'Active', 'closing' => 'Terminated'];
 
     /** @return array{int, string} HTTP status and a word for whoever reads the logs of Deplo */
     public static function receive(string $body, string $signature, int $now): array
@@ -18,12 +24,14 @@ final class Callback
             return [401, 'Wrong signature'];
         }
         $event = json_decode($body, true);
-        $service = is_array($event) ? $event['service'] ?? null : null;
-        if (!is_array($service) || !isset($event['id'], $event['type'], $event['created_at'], $service['order_id'])) {
+        $isTest = is_array($event) && ($event['type'] ?? '') === 'connection.test';
+        if (!$isTest && !isset($event['id'], $event['type'], $event['created_at'], $event['service']['order_id'])) {
             return [400, 'Not an event'];
         }
         try {
-            $result = self::once($event, $servers);
+            // The test also finds out whether WHMCS can save an event.
+            self::createTable();
+            $result = $isTest ? 'The connection works' : self::once($event, $servers);
             $status = 200;
         } catch (\Throwable $e) {
             $result = $e instanceof DeploError ? $e->getMessage() : get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine();
@@ -31,6 +39,30 @@ final class Callback
         }
         logModuleCall('deplo', 'Callback ' . $event['type'], Client::hideLinks($body), $result);
         return [$status, $status === 200 ? $result : 'Not saved, try again'];
+    }
+
+    /** Remembers when the billing itself changed the state, so that an older event arriving late does not undo it. */
+    public static function billingAsked(int $serviceId): void
+    {
+        try {
+            self::createTable();
+            Capsule::table(self::TABLE)->updateOrInsert(['id' => "billing-$serviceId"], ['service_id' => $serviceId, 'type' => 'billing', 'created_at' => time()]);
+        } catch (\Throwable $e) {
+            logModuleCall('deplo', 'Callback table', '', get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
+        }
+    }
+
+    private static function createTable(): void
+    {
+        if (Capsule::schema()->hasTable(self::TABLE)) {
+            return;
+        }
+        Capsule::schema()->create(self::TABLE, function ($table) {
+            $table->string('id', 191)->primary();
+            $table->integer('service_id');
+            $table->string('type', 64);
+            $table->integer('created_at');
+        });
     }
 
     /** @return int[] the servers in WHMCS whose callback secret signed this body */
@@ -57,21 +89,14 @@ final class Callback
         if (!$found || (int) $found['id'] !== $id || !in_array((int) $found['serverid'], $servers, true)) {
             return 'No such service here';
         }
-        if (!Capsule::schema()->hasTable(self::TABLE)) {
-            Capsule::schema()->create(self::TABLE, function ($table) {
-                $table->string('id', 191)->primary();
-                $table->integer('service_id');
-                $table->string('type', 64);
-                $table->integer('created_at');
-            });
-        }
         return Capsule::connection()->transaction(function () use ($event, $id, $found) {
             $at = (int) strtotime($event['created_at']);
             $new = Capsule::table(self::TABLE)->insertOrIgnore(['id' => $event['id'], 'service_id' => $id, 'type' => $event['type'], 'created_at' => $at]);
             if (!$new) {
                 return 'Already received';
             }
-            if (Capsule::table(self::TABLE)->where('service_id', $id)->where('type', $event['type'])->where('created_at', '>', $at)->exists()) {
+            $overruledBy = self::OVERRULED_BY[$event['type']] ?? [];
+            if (Capsule::table(self::TABLE)->where('service_id', $id)->whereIn('type', $overruledBy)->where('created_at', '>', $at)->exists()) {
                 return 'A newer event already arrived';
             }
             self::apply($event, $id, $found);
@@ -87,12 +112,18 @@ final class Callback
             case 'service.ready':
                 Service::save($id, $service, $found['status'] === 'Pending' ? ['status' => 'Active'] : []);
                 if ($url = Service::url($event['activation_url'] ?? null)) {
-                    Service::emailActivationLink($id, $url);
+                    $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
+                    Service::emailActivationLink($id, $url, $language);
                 }
                 break;
             case 'service.address_changed':
                 Service::save($id, $service);
                 logActivity("Deplo: service $id moved to another server. New IP: " . Service::ips($service), $client);
+                break;
+            case 'service.state_changed':
+                if ($status = self::STATUSES[$service['state']] ?? null) {
+                    Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => $status]);
+                }
                 break;
             case 'service.deleted':
                 Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Terminated']);
