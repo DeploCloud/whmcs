@@ -6,7 +6,7 @@ test('describes itself and its settings', 'any', function () {
     $options = deplo_ConfigOptions();
     same(1, count($options), 'one setting');
     same('deplo_ProductLoader', reset($options)['Loader'], 'read from Deplo');
-    same(['Resend activation link' => 'ResendActivationLink'], deplo_AdminCustomButtonArray(), 'staff button');
+    same(['Resend activation link' => 'ResendActivationLink', 'Cancel the closure' => 'CancelTermination'], deplo_AdminCustomButtonArray(), 'staff buttons');
 });
 
 test('test connection works', 'any', function () {
@@ -72,6 +72,15 @@ test('a whole life: create, enter, suspend, reactivate, change plan, close', 'an
     same('success', whmcs('TerminateAccount', $service), 'closing again does no damage');
     $service['product'] = $products['small'];
     has('closed', whmcs('CreateAccount', $service), 'a closed order is not created again');
+
+    foreach ([1, 2] as $time) {
+        same('success', whmcs('CancelTermination', $service), "closure cancelled, time $time");
+        same('Suspended', row($service)['domainstatus'], 'suspended again');
+    }
+    same('success', whmcs('UnsuspendAccount', $service), 'and it starts');
+    has('not closing', whmcs('CancelTermination', $service), 'nothing to cancel');
+    same('Active', row($service)['domainstatus'], 'WHMCS did not change');
+    same('success', whmcs('TerminateAccount', $service), 'closed for good');
 });
 
 function createAndWait(array $service): void
@@ -125,7 +134,7 @@ test('create sends only number, name, email and language of the customer', 'fake
     $id = (string) $service['id'];
     same([
         'order_id' => $id, 'product' => 'n8n-small',
-        'customer' => ['id' => (string) $service['userid'], 'name' => 'Mario Rossi', 'email' => "mario.$id@example.com", 'locale' => 'it'],
+        'customer' => ['id' => (string) $service['userid'], 'name' => 'Mario Rossi', 'locale' => 'it', 'email' => "mario.$id@example.com"],
         'addons' => ['memory_mb' => 1024], 'domain' => 'flows.example.com',
     ], json_decode(preg_replace('~^.*\n~', '', logged('module')[0]['requestString']), true), 'request');
 });
@@ -152,6 +161,7 @@ test('a product addon is refused, so it cannot touch its parent service', 'fake'
 test('still preparing: the callback activates the service later', 'fake', function () {
     fake('set', ['ready_after' => 600]);
     $service = order(['options' => ['deplo_dedicated_ips' => 1]]);
+    $service['client']['language'] = 'english';
     has('preparing', whmcs('CreateAccount', $service), 'message');
     same('Pending', row($service)['domainstatus'], 'waits');
     has('being prepared', whmcs('ServiceSingleSignOn', $service)['errorMsg'], 'the customer knows');
@@ -169,8 +179,17 @@ test('a creation that fails', 'fake', function () {
     same(200, happens('service.failed', $service)['status'], 'callback');
     same('Pending', row($service)['domainstatus'], 'not active');
     has('The app did not start.', logged('activity')[0]['message'], 'staff can read why');
-    has('The app did not start.', whmcs('CreateAccount', $service), 'and again when they retry');
     has('The app did not start.', implode(whmcs('AdminServicesTabFields', $service)), 'and in the service page');
+    fake('set', ['ready_after' => 0]);
+    same('success', whmcs('CreateAccount', $service), 'Create tries again');
+});
+
+test('a creation that fails at once says why and how to go on', 'fault', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    $failed = ['state' => 'failed', 'error' => ['code' => 'deploy_failed', 'message' => 'The app did not start.', 'owner' => 'provider']] + deplo_state($service);
+    fake('set', ['answers' => [['status' => 202, 'body' => json_encode($failed)]]]);
+    same('Deplo could not create this service: The app did not start. Run Create again to retry.', whmcs('CreateAccount', $service), 'message');
 });
 
 test('managed is ready at once', 'fake', function () {
@@ -240,6 +259,7 @@ test('a server that repeats the key does not leak it', 'fault', function () {
 
 test('Deplo does not answer', 'fault', function () {
     $service = order();
+    $service['client']['language'] = 'english';
     $down = ['serverport' => '9'];
     foreach (['CreateAccount', 'SuspendAccount', 'UnsuspendAccount', 'TerminateAccount', 'ChangePackage', 'ResendActivationLink'] as $function) {
         has('Deplo does not answer', whmcs($function, $service, $down), $function);
@@ -296,7 +316,7 @@ test('client area', 'fake', function () {
     whmcs('CreateAccount', $service);
     $page = whmcs('ClientArea', $service);
     same('clientarea', $page['templatefile'], 'template');
-    same(['Active', "https://n8n-{$service['id']}.apps.example.com", '203.0.113.10', true, ''], [
+    same(['Attivo', "https://n8n-{$service['id']}.apps.example.com", '203.0.113.10', true, ''], [
         $page['vars']['deplo_state'], $page['vars']['deplo_url'], $page['vars']['deplo_ips'], $page['vars']['deplo_can_enter'], $page['vars']['deplo_message'],
     ], 'values');
     $template = file_get_contents('/whmcs/modules/servers/deplo/clientarea.tpl');
@@ -304,6 +324,83 @@ test('client area', 'fake', function () {
     same([], array_values(array_diff($used[1], array_keys($page['vars']))), 'the template uses only these');
     whmcs('TerminateAccount', $service);
     same(false, whmcs('ClientArea', $service)['vars']['deplo_can_enter'], 'nothing to enter once closed');
+});
+
+test('the customer reads six languages, and English for the others', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    $seen = [];
+    foreach (['english', 'italian', 'spanish', 'german', 'french', 'portuguese-br'] as $language) {
+        $service['client']['language'] = $language;
+        $vars = whmcs('ClientArea', $service)['vars'];
+        $down = whmcs('ServiceSingleSignOn', $service, ['serverport' => '9'])['errorMsg'];
+        foreach ([...$vars['deplo_text'], $vars['deplo_state'], $down] as $i => $text) {
+            same(true, is_string($text) && $text !== '', "$language $i");
+        }
+        $seen[] = $vars['deplo_text']['open'] . $down;
+    }
+    same(6, count(array_unique($seen)), 'all different');
+    foreach (['turkish', ''] as $language) {
+        $service['client']['language'] = $language;
+        same('Open your panel', whmcs('ClientArea', $service)['vars']['deplo_text']['open'], 'English');
+    }
+    $keys = array_map(fn ($texts) => array_keys($texts), Deplo\Whmcs\Texts::ALL);
+    same(1, count(array_unique(array_map('json_encode', $keys))), 'the same texts in every language');
+});
+
+test('a client edited in WHMCS: name and language reach Deplo', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    clientEdit($service, ['firstname' => 'Maria', 'language' => 'french']);
+    same(['name' => 'Maria Rossi', 'locale' => 'fr'], lastRequest('ClientEdit'), 'request, without the email');
+    clientEdit($service, ['language' => '']);
+    same(['name' => 'Mario Rossi'], lastRequest('ClientEdit'), 'no language chosen');
+    same([], logged('activity'), 'nothing to tell the staff');
+});
+
+test('a client edited in WHMCS: the email only when it changes', 'fake', function () {
+    global $connection;
+    $service = order();
+    whmcs('CreateAccount', $service);
+    $read = fn () => (new Deplo\Whmcs\Client($connection))->call('test', 'name', 'GET', "/customers/{$service['userid']}");
+    clientEdit($service, ['email' => 'new@example.com']);
+    same('new@example.com', $read()['email'], 'before the activation');
+    $state = ['customers' => [$service['userid'] => ['activated' => true] + array_diff_key($read(), ['services' => 1, 'staff_url' => 1])]];
+    fake('set', $state);
+    clientEdit($service, ['email' => 'late@example.com', 'firstname' => 'Maria']);
+    same(['Maria Rossi', 'new@example.com'], [$read()['name'], $read()['email']], 'after it: the name goes on, the email stays');
+    same([], logged('activity'), 'not a problem for the staff');
+    has('customer_activated', json_encode(logged('module')), 'only in the module log');
+});
+
+test('a client edited in WHMCS: one Deplo is off, the other is updated', 'fake', function () {
+    $off = order(['server' => 9]);
+    $service = order(['userid' => $off['userid']]);
+    order(['userid' => $off['userid']]);
+    whmcs('CreateAccount', $service);
+    $before = count(logged('module'));
+    $from = microtime(true);
+    clientEdit($service, ['firstname' => 'Maria']);
+    same(true, microtime(true) - $from < 6, 'the save does not wait');
+    same(2, count(logged('module')) - $before, 'one call for each Deplo');
+    same(1, count(logged('activity')), 'the staff know');
+    has('Deplo does not answer', logged('activity')[0]['message'], 'why');
+    same('Maria Rossi', lastRequest('ClientEdit')['name'], 'the other one');
+});
+
+test('a client edited in WHMCS: nobody waits, no Deplo no call', 'fault', function () {
+    clientEdit(order(['server' => 10]), ['firstname' => 'Maria']);
+    clientEdit(order(), ['firstname' => 'Maria']);
+    same([], logged('activity'), 'a customer Deplo does not know yet is fine');
+    same(1, count(logged('module')), 'only the Deplo service made a call');
+    $service = order();
+    whmcs('CreateAccount', $service);
+    fake('set', ['answers' => [['status' => 429, 'headers' => ['Retry-After' => '9'], 'body' => '{"error":{"code":"rate_limited","message":"Too many requests.","owner":"billing"}}']]]);
+    $from = microtime(true);
+    clientEdit($service, ['firstname' => 'Maria']);
+    fake('set', ['answers' => [['status' => 200, 'body' => '{}', 'delay_ms' => 7000]]]);
+    clientEdit($service, ['firstname' => 'Maria']);
+    same(true, microtime(true) - $from < 6, 'busy or slow');
 });
 
 test('staff page', 'fake', function () {
@@ -329,6 +426,7 @@ test('resend the activation link, sent by WHMCS', 'fake', function () {
     whmcs('CreateAccount', $service);
     same('success', whmcs('ResendActivationLink', $service), 'result');
     $email = logged('email')[0];
+    same('Scegli la tua password', $email['customsubject'], 'in the language of the customer');
     same([$service['id'], 'https://panel.example.com/activate/one-time-token'], [$email['id'], $email['customvars']['deplo_activation_url']], 'email');
     same(false, str_contains(json_encode(logged('module')), 'one-time-token'), 'the link is not in the log');
     touch(getenv('WHMCS_MAIL_BROKEN_FLAG'));
@@ -385,6 +483,7 @@ test('callback: the same event twice', 'fake', function () {
     same(200, callback($body)[0], 'second time');
     same(200, callback($body)[0], 'third time');
     same(1, count(logged('email')), 'one activation email');
+    same('Scegli la tua password', logged('email')[0]['customsubject'], 'in the language of the customer');
     same(false, str_contains(json_encode(logged('module')), 'one-time-token'), 'the link is not in the log');
 });
 
@@ -424,6 +523,40 @@ test('callback: deleted, usage warning, new address', 'fake', function () {
 
     same(200, happens('service.deleted', $service)['status'], 'deleted');
     same('Terminated', row($service)['domainstatus'], 'closed');
+});
+
+test('callback: the test of the connection', 'fake', function () {
+    same(200, happens('connection.test', ['id' => 0])['status'], 'received');
+    same(401, callback('{"id":"evt_a","type":"connection.test","created_at":"2026-12-25T10:00:00Z"}', null, null, 'guess')[0], 'only with the right secret');
+});
+
+test('callback: what staff do in Deplo shows in WHMCS', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    $calls = count(logged('module'));
+    foreach (['suspended' => 'Suspended', 'active' => 'Active', 'closing' => 'Terminated'] as $state => $status) {
+        same(200, happens('service.state_changed', $service, ['state' => $state, 'created_at' => gmdate('Y-m-d\TH:i:s\Z', time() + 5)])['status'], $state);
+        same($status, row($service)['domainstatus'], $status);
+    }
+    foreach (array_slice(logged('module'), $calls) as $entry) {
+        same('Callback service.state_changed', $entry['action'], 'Deplo is not called back');
+    }
+});
+
+test('callback: a late event does not undo what came after', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    $at = fn (int $seconds) => ['only_build' => true, 'created_at' => gmdate('Y-m-d\TH:i:s\Z', time() + $seconds)];
+    $late = happens('service.state_changed', $service, ['state' => 'suspended'] + $at(-60))['body'];
+    whmcs('SuspendAccount', $service);
+    whmcs('UnsuspendAccount', $service);
+    same(200, callback($late)[0], 'staff suspended before the customer paid');
+    same('Active', row($service)['domainstatus'], 'still active');
+
+    $late = happens('service.state_changed', $service, ['state' => 'suspended'] + $at(10))['body'];
+    same(200, callback(happens('service.deleted', $service, $at(20))['body'])[0], 'deleted');
+    same(200, callback($late)[0], 'suspended, before that');
+    same('Terminated', row($service)['domainstatus'], 'still closed');
 });
 
 test('callback: unknown service, unknown event, not JSON, GET', 'fake', function () {

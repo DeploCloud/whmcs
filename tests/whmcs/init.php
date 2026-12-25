@@ -83,6 +83,13 @@ namespace WHMCS\Database {
             return $this;
         }
 
+        public function whereIn(string $column, array $values): self
+        {
+            $this->where[] = $values ? "$column IN (" . implode(', ', array_fill(0, count($values), '?')) . ')' : '0 = 1';
+            array_push($this->bind, ...$values);
+            return $this;
+        }
+
         public function get(): array
         {
             return $this->run("SELECT * FROM {$this->table}")->fetchAll();
@@ -107,6 +114,14 @@ namespace WHMCS\Database {
         public function insertOrIgnore(array $row): int
         {
             return $this->write('INSERT OR IGNORE', $row);
+        }
+
+        public function updateOrInsert(array $match, array $row): bool
+        {
+            foreach ($match as $column => $value) {
+                $this->where($column, $value);
+            }
+            return $this->exists() ? (bool) $this->update($row) : $this->insert($match + $row);
         }
 
         public function update(array $row): int
@@ -210,8 +225,15 @@ namespace {
             'GetClientsProducts' => stub_products((int) $values['serviceid']),
             'UpdateClientProduct' => stub_update($values),
             'SendEmail' => stub_email($values),
+            'DecryptPassword' => ['result' => 'success', 'password' => base64_decode($values['password2'])],
+            'GetClientsDetails' => ['result' => 'success', 'client' => json_decode(Capsule::table('stub_clients')->where('id', $values['clientid'])->first()->data, true)],
             default => ['result' => 'error', 'message' => "The stand-in has no $command"],
         };
+    }
+
+    function add_hook(string $point, int $priority, callable $work): void
+    {
+        $GLOBALS['stub_hooks'][$point][] = $work;
     }
 
     function stub_products(int $id): array

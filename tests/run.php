@@ -23,12 +23,11 @@ foreach ($settings as $name => $value) {
 
 $db = new PDO('sqlite:' . $settings['WHMCS_DB'], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $db->exec('PRAGMA busy_timeout = 5000');
-$db->exec('CREATE TABLE tblservers (id INTEGER PRIMARY KEY, type TEXT, accesshash TEXT)');
+$db->exec('CREATE TABLE tblservers (id INTEGER PRIMARY KEY, type TEXT, hostname TEXT, ipaddress TEXT, password TEXT, accesshash TEXT, secure TEXT, port TEXT)');
+$db->exec('CREATE TABLE stub_clients (id INTEGER PRIMARY KEY, data TEXT)');
 $db->exec("CREATE TABLE tblhosting (id INTEGER PRIMARY KEY, userid INTEGER, server INTEGER, domain TEXT, domainstatus TEXT DEFAULT 'Pending',
     dedicatedip TEXT DEFAULT '', diskusage INTEGER DEFAULT 0, disklimit INTEGER DEFAULT 0, bwusage INTEGER DEFAULT 0, bwlimit INTEGER DEFAULT 0, lastupdate TEXT)");
 $db->exec('CREATE TABLE stub_log (id INTEGER PRIMARY KEY, kind TEXT, data TEXT)');
-$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?), (9, 'deplo', 'another-deplo'), (10, 'cpanel', 'x')")->execute([SERVER_ID, $settings['DEPLO_CALLBACK_SECRET']]);
-
 function serve(int $port, string ...$args): mixed
 {
     global $dir;
@@ -49,6 +48,10 @@ $connection = [
     'serveraccesshash' => $settings['DEPLO_CALLBACK_SECRET'], 'serversecure' => $url['scheme'] === 'https', 'serverport' => (string) ($url['port'] ?? ''),
 ];
 
+// Server 9 is another Deplo, which is off.
+$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?, '', ?, ?, ?, ?), (9, 'deplo', '127.0.0.1', '', 'eA==', 'another-deplo', '', '9'), (10, 'cpanel', 'cpanel.example.com', '', 'eA==', 'x', 'on', '')")
+    ->execute([SERVER_ID, $connection['serverhostname'], base64_encode($settings['DEPLO_KEY']), $settings['DEPLO_CALLBACK_SECRET'], $connection['serversecure'] ? 'on' : '', $connection['serverport']]);
+
 $nextId = $real ? time() : 1000;
 
 /** A row of tblhosting plus what WHMCS knows about its client and product. */
@@ -61,7 +64,17 @@ function order(array $with = []): array
         'client' => ['firstname' => 'Mario', 'lastname' => 'Rossi', 'email' => "mario.$id@example.com", 'language' => 'italian'],
     ];
     $db->prepare('INSERT INTO tblhosting (id, userid, server, domain) VALUES (?, ?, ?, ?)')->execute([$id, $service['userid'], $with['server'] ?? SERVER_ID, $service['domain']]);
+    $db->prepare('INSERT OR REPLACE INTO stub_clients VALUES (?, ?)')->execute([$service['userid'], json_encode($service['client'])]);
     return $service;
+}
+
+/** Someone saves the client in WHMCS. */
+function clientEdit(array $service, array $change): void
+{
+    $new = $change + $service['client'];
+    foreach ($GLOBALS['stub_hooks']['ClientEdit'] ?? throw new Exception('no ClientEdit hook') as $hook) {
+        $hook(['userid' => $service['userid'], 'olddata' => $service['client']] + $new);
+    }
 }
 
 function whmcs(string $function, ?array $service = null, array $override = []): mixed
@@ -181,6 +194,7 @@ $products = ['small' => getenv('DEPLO_PRODUCT') ?: 'n8n-small', 'large' => geten
 require '/whmcs/init.php';
 if (is_file('/whmcs/modules/servers/deplo/deplo.php')) {
     require '/whmcs/modules/servers/deplo/deplo.php';
+    @include '/whmcs/modules/servers/deplo/hooks.php';
 }
 if ($real && !getenv('DEPLO_PRODUCT') && function_exists('deplo_ProductLoader')) {
     $products = array_fill_keys(['small', 'large'], (string) array_key_first(deplo_ProductLoader($connection)));

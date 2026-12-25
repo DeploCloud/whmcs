@@ -135,6 +135,9 @@ function create(array $input): array
             throw new Refusal(409, 'order_conflict', 'billing', "Order {$input['order_id']} already exists with other data.");
         }
         $view = view(find($input['order_id']));
+        if ($view['state'] === 'failed') {
+            $view = view(put(['state' => 'provisioning', 'error' => null, 'ready_on' => microtime(true) + $state['ready_after']] + $known));
+        }
         return [$view['state'] === 'provisioning' ? 202 : 200, $view];
     }
     foreach (array_diff(array_keys($input['addons'] ?? []), $product['addons']) as $name) {
@@ -194,7 +197,7 @@ function change(string $id, string $action, array $input): array
     $service = find($id);
     $refuse = fn (string $code, string $message, string $owner = 'billing') => throw new Refusal(409, $code, $owner, $message);
     $now = $service['state'];
-    if (!in_array($action, ['suspend', 'unsuspend', 'terminate', 'change-plan'], true)) {
+    if (!in_array($action, ['suspend', 'unsuspend', 'terminate', 'cancel-termination', 'change-plan'], true)) {
         throw new Refusal(404, 'not_found', 'billing', 'This address does not exist.');
     }
     if ($now === 'provisioning') {
@@ -210,8 +213,14 @@ function change(string $id, string $action, array $input): array
     if ($now === 'failed') {
         $refuse('service_failed', 'The creation of this service failed.', 'provider');
     }
+    if ($action === 'cancel-termination' && $now === 'closing') {
+        return put(['state' => 'suspended', 'suspended_at' => now(), 'delete_after' => null] + $service);
+    }
     if (in_array($now, ['closing', 'deleted'], true)) {
         $refuse('service_closed', 'This service is closed.');
+    }
+    if ($action === 'cancel-termination') {
+        return $now === 'suspended' ? $service : $refuse('service_not_closing', 'This service is not closing.');
     }
     if ($action === 'suspend') {
         return $now === 'suspended' ? $service : put(['state' => 'suspended', 'suspended_at' => now()] + $service);
@@ -270,7 +279,8 @@ function customer(string $id): array
 
 function updateCustomer(string $id, array $input): array
 {
-    if (isset($input['email']) && customer($id)['activated']) {
+    $activated = customer($id)['activated'];
+    if (isset($input['email']) && $activated) {
         throw new Refusal(409, 'customer_activated', 'billing', 'The customer already activated the account: the email cannot change.');
     }
     $state = load();
@@ -291,10 +301,14 @@ function activationLink(string $id): array
 /** Makes something happen in Deplo and calls the billing back, as Deplo does. */
 function sendEvent(array $input): array
 {
+    if ($input['type'] === 'connection.test') {
+        return deliver(['id' => 'evt_' . bin2hex(random_bytes(8)), 'type' => 'connection.test', 'created_at' => now()], false);
+    }
     $service = load()['services'][$input['order_id']];
     $service = put(match ($input['type']) {
         'service.ready' => ready($service),
         'service.failed' => ['state' => 'failed', 'error' => ['code' => 'deploy_failed', 'message' => 'The app did not start.', 'owner' => 'provider']] + $service,
+        'service.state_changed' => ['state' => $input['state']] + $service,
         'service.deleted' => ['state' => 'deleted', 'deleted_at' => now()] + $service,
         'service.address_changed' => ['ip' => '198.51.113.10'] + $service,
         default => $service,
@@ -307,8 +321,13 @@ function sendEvent(array $input): array
     if ($input['type'] === 'service.usage_warning') {
         $event['warning'] = ['resource' => 'disk', 'used_mb' => 8500, 'sold_mb' => 10240];
     }
+    return deliver($event, $input['only_build'] ?? false);
+}
+
+function deliver(array $event, bool $onlyBuild): array
+{
     $body = json_encode($event);
-    if ($input['only_build'] ?? false) {
+    if ($onlyBuild) {
         return ['body' => $body];
     }
     $t = time();
