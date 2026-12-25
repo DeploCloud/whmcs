@@ -1,0 +1,237 @@
+<?php
+// The functions WHMCS calls: https://developers.whmcs.com/provisioning-modules/supported-functions/
+
+if (!defined('WHMCS')) {
+    die('This file cannot be accessed directly');
+}
+
+require_once __DIR__ . '/lib/DeploError.php';
+require_once __DIR__ . '/lib/Client.php';
+require_once __DIR__ . '/lib/Service.php';
+
+use Deplo\Whmcs\Client;
+use Deplo\Whmcs\DeploError;
+use Deplo\Whmcs\Service;
+use WHMCS\Database\Capsule;
+
+function deplo_MetaData(): array
+{
+    return [
+        'DisplayName' => 'Deplo Hosting',
+        'APIVersion' => '1.1',
+        'RequiresServer' => true,
+        'DefaultSSLPort' => '443',
+        'DefaultNonSSLPort' => '80',
+        'ServiceSingleSignOnLabel' => 'Open the panel',
+    ];
+}
+
+function deplo_ConfigOptions(): array
+{
+    return [
+        'product' => [
+            'FriendlyName' => 'Deplo product',
+            'Type' => 'text',
+            'Size' => '40',
+            'Description' => 'What Deplo creates for each order',
+            'Loader' => 'deplo_ProductLoader',
+            'SimpleMode' => true,
+        ],
+    ];
+}
+
+/** Fills the menu of ConfigOptions; WHMCS shows the message of the exception. */
+function deplo_ProductLoader(array $params): array
+{
+    $products = (new Client($params))->call('ProductLoader', 'products', 'GET', '/products')['products'];
+    return array_column($products, 'name', 'id')
+        ?: throw new DeploError('Deplo has no active product. Create one in Hosting > Products.');
+}
+
+function deplo_TestConnection(array $params): array
+{
+    $result = Service::command('TestConnection', function () use ($params) {
+        (new Client($params))->call('TestConnection', 'integration', 'GET', '/ping');
+        if (trim($params['serveraccesshash'] ?? '') === '') {
+            throw new DeploError('The key works. Now paste the callback secret of Deplo in "Access Hash", or orders in preparation never become active.');
+        }
+    });
+    return ['success' => $result === 'success', 'error' => $result === 'success' ? '' : $result];
+}
+
+function deplo_CreateAccount(array $params): string
+{
+    return Service::command('CreateAccount', function () use ($params) {
+        $client = new Client($params);
+        $service = $client->call('CreateAccount', 'state', 'POST', '/services', Service::creation($params));
+        $until = time() + 10;
+        try {
+            while ($service['state'] === 'provisioning' && time() < $until) {
+                sleep(2);
+                $service = $client->call('CreateAccount', 'state', 'GET', Service::path($params));
+            }
+        } catch (DeploError) {
+            // The order went through: the callback tells the end.
+        }
+        if ($service['state'] !== 'active') {
+            throw new DeploError(match ($service['state']) {
+                'provisioning' => 'Deplo is preparing this service. It becomes active by itself in a few minutes: there is nothing to do.',
+                'failed' => 'Deplo could not create this service: ' . ($service['error']['message'] ?? 'no reason given') . ' Try again from the Services page of Deplo.',
+                'suspended' => 'This service already exists in Deplo and is suspended.',
+                default => 'This service is already closed in Deplo. Make a new order.',
+            });
+        }
+        Service::save((int) $params['serviceid'], $service);
+    });
+}
+
+function deplo_SuspendAccount(array $params): string
+{
+    return Service::command('SuspendAccount', function () use ($params) {
+        $site = rtrim((string) (localAPI('GetConfigurationValue', ['setting' => 'SystemURL'])['value'] ?? ''), '/');
+        $link = str_starts_with($site, 'https://') ? ['pay_url' => "$site/clientarea.php?action=invoices"] : [];
+        (new Client($params))->call('SuspendAccount', 'state', 'POST', Service::path($params, 'suspend'), $link);
+    });
+}
+
+function deplo_UnsuspendAccount(array $params): string
+{
+    return Service::command('UnsuspendAccount', function () use ($params) {
+        (new Client($params))->call('UnsuspendAccount', 'state', 'POST', Service::path($params, 'unsuspend'));
+    });
+}
+
+function deplo_TerminateAccount(array $params): string
+{
+    return Service::command('TerminateAccount', function () use ($params) {
+        (new Client($params))->call('TerminateAccount', 'state', 'POST', Service::path($params, 'terminate'));
+    });
+}
+
+function deplo_ChangePackage(array $params): string
+{
+    return Service::command('ChangePackage', function () use ($params) {
+        $service = (new Client($params))->call('ChangePackage', 'state', 'POST', Service::path($params, 'change-plan'), Service::plan($params));
+        Service::save((int) $params['serviceid'], $service);
+    });
+}
+
+function deplo_AdminCustomButtonArray(): array
+{
+    return ['Resend activation link' => 'ResendActivationLink'];
+}
+
+function deplo_ResendActivationLink(array $params): string
+{
+    return Service::command('ResendActivationLink', function () use ($params) {
+        $link = (new Client($params))->call('ResendActivationLink', 'sent_by', 'POST', "/customers/{$params['userid']}/activation-link");
+        if ($link['sent_by'] !== 'billing') {
+            return;
+        }
+        try {
+            Service::emailActivationLink((int) $params['serviceid'], $link['url']);
+        } catch (DeploError $e) {
+            throw new DeploError('The link is ready but WHMCS could not send the email. ' . $e->getMessage());
+        }
+    });
+}
+
+/** Staff and customers both land here, so the message is for the customer; the module log has the reason. */
+function deplo_ServiceSingleSignOn(array $params): array
+{
+    $problem = '';
+    $result = Service::command('ServiceSingleSignOn', function () use ($params, &$url, &$problem) {
+        try {
+            $url = Service::url((new Client($params))->call('ServiceSingleSignOn', 'url', 'POST', Service::path($params, 'login-link'))['url']);
+        } catch (DeploError $e) {
+            $problem = $e->reason;
+            throw $e;
+        }
+    });
+    if ($result === 'success' && $url !== '') {
+        return ['success' => true, 'redirectTo' => $url];
+    }
+    return ['success' => false, 'errorMsg' => match ($problem) {
+        'service_not_ready' => 'Your service is still being prepared. Please try again in a few minutes.',
+        'service_closed' => 'This service is closed.',
+        default => 'We cannot open your panel right now. Please try again in a few minutes, or contact us.',
+    }];
+}
+
+function deplo_ClientArea(array $params): array
+{
+    $vars = ['deplo_state' => '', 'deplo_url' => '', 'deplo_ips' => '', 'deplo_can_enter' => false, 'deplo_message' => '', 'deplo_service_id' => (int) $params['serviceid']];
+    $result = Service::command('ClientArea', function () use ($params, &$vars) {
+        $service = (new Client($params, 5))->call('ClientArea', 'state', 'GET', Service::path($params));
+        $vars = [
+            'deplo_state' => Service::state($service),
+            'deplo_url' => Service::url($service['url'] ?? ''),
+            'deplo_ips' => Service::ips($service),
+            'deplo_can_enter' => in_array($service['state'], ['active', 'suspended'], true),
+            'deplo_message' => match ($service['state']) {
+                'provisioning' => 'We are preparing your service. It takes a few minutes.',
+                'suspended' => 'Your service is suspended. Your data is safe.',
+                'failed' => 'We could not prepare your service. We are looking into it.',
+                default => '',
+            },
+        ] + $vars;
+    });
+    if ($result !== 'success') {
+        $vars['deplo_message'] = 'We cannot show the state of your service right now. Please try again in a few minutes.';
+    }
+    return ['templatefile' => 'clientarea', 'vars' => $vars];
+}
+
+function deplo_AdminServicesTabFields(array $params): array
+{
+    $fields = [];
+    $text = fn (?string $value): string => $value === null || $value === '' ? '-' : htmlspecialchars($value, ENT_QUOTES);
+    $link = fn (string $url, string $label): string => $url === '' ? '-' : '<a href="' . $text($url) . '" target="_blank" rel="noopener">' . $text($label) . '</a>';
+    $result = Service::command('AdminServicesTabFields', function () use ($params, &$fields, $text, $link) {
+        $service = (new Client($params, 5))->call('AdminServicesTabFields', 'state', 'GET', Service::path($params));
+        $url = Service::url($service['url'] ?? '');
+        $fields = [
+            'State' => $text(Service::state($service)),
+            'Address' => $link($url, $url),
+            'IP addresses' => $text(Service::ips($service)),
+            'Team' => $text($service['team'] ?? null),
+            'App' => $text($service['app'] ?? null),
+            'Customer in Deplo' => $link(Service::url($service['staff_url'] ?? ''), 'Open'),
+        ];
+        if (!empty($service['delete_after']) && $service['state'] === 'closing') {
+            $fields['Deleted on'] = $text(gmdate('Y-m-d H:i', strtotime($service['delete_after'])) . ' UTC');
+        }
+        if (!empty($service['error']['message'])) {
+            $fields['Problem'] = $text($service['error']['message']);
+        }
+    });
+    return $result === 'success' ? $fields : ['Deplo' => $text($result)];
+}
+
+/** Runs once a day for each server. */
+function deplo_UsageUpdate(array $params): void
+{
+    $result = Service::command('UsageUpdate', function () use ($params) {
+        $client = new Client($params);
+        $cursor = null;
+        do {
+            $previous = $cursor;
+            $page = $client->call('UsageUpdate', 'usage', 'GET', '/usage' . ($cursor === null ? '' : '?cursor=' . rawurlencode($cursor)));
+            foreach ($page['usage'] as $usage) {
+                $month = $usage['current_month'];
+                Capsule::table('tblhosting')->where('server', $params['serverid'])->where('id', $usage['order_id'])->update(array_filter([
+                    'diskusage' => $month['disk_mb'],
+                    'disklimit' => ($usage['sold']['disk_gb'] ?? 0) * 1024,
+                    'bwusage' => $month['traffic_mb'],
+                    // 0 is "no limit": Deplo sells speed, not an amount of traffic.
+                    'bwlimit' => 0,
+                    'lastupdate' => Capsule::raw('now()'),
+                ], fn ($value) => $value !== null));
+            }
+            $cursor = $page['next_cursor'] ?? null;
+        } while ($cursor !== null && $cursor !== $previous);
+    });
+    if ($result !== 'success') {
+        logActivity("Deplo: the daily usage of server {$params['serverid']} was not updated. $result");
+    }
+}
