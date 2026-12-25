@@ -26,8 +26,11 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
 5. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
    ready. If in Deplo you chose "the billing sends it", the module sends the link through WHMCS.
 
-The database user of WHMCS needs the `CREATE` permission for the first callback, which adds the table
-`mod_deplo_events`.
+After an update that adds `hooks.php`, open the Module Settings of one Deplo product and press **Save
+Changes**: WHMCS looks for new hook files only then.
+
+The database user of WHMCS needs the `CREATE` permission the first time, to add the table
+`mod_deplo_events`. The test of the connection in Deplo checks this too.
 
 ## Extras
 
@@ -49,10 +52,18 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 
 - **"Deplo is preparing this service"** after an order is normal: an app takes a few minutes. WHMCS
   shows it as an error, but the service becomes active by itself when Deplo calls back.
-- **Every command can be repeated** without damage.
+- **Every command can be repeated** without damage. **Create** on an order that failed starts it again.
+- **Cancel the closure** is a button in the service page: until Deplo deletes a closed service, it
+  brings it back, suspended. **Unsuspend** then starts it.
+- **What staff do in Deplo shows in WHMCS**: a service suspended, started again or closed there changes
+  its status here. WHMCS does not repeat the command to Deplo.
+- **A client edited in WHMCS** gets the new name and language in Deplo too. A new email arrives only
+  until the customer activates the account: after that, Deplo keeps the one it has.
+- **Customers read** English, Italian, Spanish, German, French or Brazilian Portuguese, as set in their
+  WHMCS profile. Any other language gets English.
 - **No password** goes from WHMCS to Deplo or back. The key, login links and activation links never
   reach the module log.
-- **Resend activation link** is a button in the service page.
+- **Resend activation link** is a button in the service page too.
 - **To see what happened**, turn on the Module Log of WHMCS.
 
 ## Tests
