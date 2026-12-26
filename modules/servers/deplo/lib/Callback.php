@@ -118,7 +118,7 @@ final class Callback
                 break;
             case 'service.address_changed':
                 Service::save($id, $service);
-                logActivity("Deplo: service $id moved to another server. New IP: " . Service::ips($service), $client);
+                logActivity("Deplo: service $id has a new address. IP: " . Service::ips($service), $client);
                 break;
             case 'service.state_changed':
                 if ($status = self::STATUSES[$service['state']] ?? null) {

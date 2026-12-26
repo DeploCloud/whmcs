@@ -520,6 +520,8 @@ test('callback: deleted, usage warning, new address', 'fake', function () {
     same('198.51.113.77', row($service)['dedicatedip'], 'new IP');
     same(200, callback($old)[0], 'an older event, late');
     same('198.51.113.77', row($service)['dedicatedip'], 'does not win');
+    $said = array_column(logged('activity'), 'message');
+    has('new address. IP: ', end($said), 'staff can give an address without moving the service');
 
     same(200, happens('service.deleted', $service)['status'], 'deleted');
     same('Terminated', row($service)['domainstatus'], 'closed');
