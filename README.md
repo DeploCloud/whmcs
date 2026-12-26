@@ -23,6 +23,7 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
    Press **Test Connection**, then put the server in a server group.
 4. Create a product, choose the module **Deplo Hosting** and the server group, then pick the
    **Deplo product** from the menu.
+   For a Managed product, untick **Require Domain**: Deplo refuses an order with a domain.
 5. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
    ready. If in Deplo you chose "the billing sends it", the module sends the link through WHMCS.
 
