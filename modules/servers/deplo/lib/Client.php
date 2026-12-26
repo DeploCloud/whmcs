@@ -15,6 +15,11 @@ final class Client
     public function __construct(array $params, private ?int $timeout = null)
     {
         $host = preg_replace('~^https?://|/.*$~', '', trim(($params['serverhostname'] ?? '') ?: ($params['serverip'] ?? '')));
+        // WHMCS fills its own port in by default: the one typed in the hostname wins.
+        $port = (string) ($params['serverport'] ?? '');
+        if (preg_match('~^(.+):(\d+)$~', $host, $typed) && (!str_contains($typed[1], ':') || str_ends_with($typed[1], ']'))) {
+            [, $host, $port] = $typed;
+        }
         $this->key = trim($params['serverpassword'] ?? '');
         if ($host === '' || $this->key === '') {
             throw new DeploError('Fill in the hostname and the password (the Deplo key) of the server in WHMCS.');
@@ -23,7 +28,6 @@ final class Client
         if (!$secure && !in_array($host, ['localhost', '127.0.0.1'], true)) {
             throw new DeploError('Tick "Secure" in the server settings of WHMCS: the key must not travel without SSL.');
         }
-        $port = (string) ($params['serverport'] ?? '');
         $this->base = ($secure ? 'https://' : 'http://') . $host . ($port === '' ? '' : ":$port") . self::PATH;
     }
 

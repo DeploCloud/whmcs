@@ -31,6 +31,13 @@ test('the key never travels without SSL', 'any', function () {
     has('Secure', $result['error'], 'message');
 });
 
+test('a port typed in the hostname wins', 'any', function () {
+    global $connection;
+    $port = $connection['serverport'] ?: ($connection['serversecure'] ? '443' : '80');
+    $result = whmcs('TestConnection', null, ['serverhostname' => $connection['serverhostname'] . ":$port", 'serverport' => '9']);
+    same(true, $result['success'], 'reached');
+});
+
 test('product menu', 'any', function () {
     global $products, $real;
     $menu = whmcs('ProductLoader');
