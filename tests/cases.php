@@ -495,6 +495,17 @@ test('callback: a late "ready" does not reactivate a suspended service', 'fake',
     same('Suspended', row($service)['domainstatus'], 'still suspended');
 });
 
+test('callback: a late "ready" does not bring an old address back', 'fake', function () {
+    fake('set', ['ready_after' => 600, 'sent_by' => 'billing']);
+    $service = order(['options' => ['deplo_dedicated_ips' => 1]]);
+    whmcs('CreateAccount', $service);
+    $ready = happens('service.ready', $service, ['only_build' => true, 'created_at' => '2026-01-01T00:00:00Z'])['body'];
+    same(false, str_contains($ready, '198.51.113.77'), 'it has the old address');
+    same(200, happens('service.address_changed', $service)['status'], 'a new address');
+    same(200, callback($ready)[0], 'ready, late');
+    same(['Active', '198.51.113.77', 1], [row($service)['domainstatus'], row($service)['dedicatedip'], count(logged('email'))], 'active, new address, email sent');
+});
+
 test('callback: when the email does not leave, Deplo tries again', 'fake', function () {
     fake('set', ['ready_after' => 600, 'sent_by' => 'billing']);
     $service = order();

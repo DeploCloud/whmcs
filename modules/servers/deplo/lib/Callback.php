@@ -95,13 +95,18 @@ final class Callback
             if (!$new) {
                 return 'Already received';
             }
-            $overruledBy = self::OVERRULED_BY[$event['type']] ?? [];
-            if (Capsule::table(self::TABLE)->where('service_id', $id)->whereIn('type', $overruledBy)->where('created_at', '>', $at)->exists()) {
+            if (self::overruled($event['type'], $id, $at)) {
                 return 'A newer event already arrived';
             }
             self::apply($event, $id, $found);
             return 'Done';
         });
+    }
+
+    private static function overruled(string $type, int $id, int $at): bool
+    {
+        $by = self::OVERRULED_BY[$type] ?? [];
+        return Capsule::table(self::TABLE)->where('service_id', $id)->whereIn('type', $by)->where('created_at', '>', $at)->exists();
     }
 
     private static function apply(array $event, int $id, array $found): void
@@ -110,7 +115,12 @@ final class Callback
         $client = (int) $found['clientid'];
         switch ($event['type']) {
             case 'service.ready':
-                Service::save($id, $service, $found['status'] === 'Pending' ? ['status' => 'Active'] : []);
+                if (!self::overruled('service.address_changed', $id, (int) strtotime($event['created_at']))) {
+                    Service::save($id, $service);
+                }
+                if ($found['status'] === 'Pending') {
+                    Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Active']);
+                }
                 if ($url = Service::url($event['activation_url'] ?? null)) {
                     $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
                     Service::emailActivationLink($id, $url, $language);
