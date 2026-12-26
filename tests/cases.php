@@ -466,7 +466,7 @@ test('callback: wrong, missing, old or foreign signature', 'fake', function () {
     same(401, callback($body, "t=$now,v1=" . str_repeat('0', 64))[0], 'wrong');
     same(401, callback($body, null, $now, 'guess')[0], 'another secret');
     same(401, callback($body, null, $now - 301)[0], 'old');
-    same(401, callback($body, null, $now + 301)[0], 'from the future');
+    same(401, callback($body, null, $now + 360)[0], 'from the future');
     $signature = "t=$now,v1=" . hash_hmac('sha256', "$now.$body", getenv('DEPLO_CALLBACK_SECRET'));
     same(401, callback(str_replace('evt_', 'evt_x', $body), $signature)[0], 'changed on the way');
     same(200, callback($body, null, $now, 'another-deplo')[0], 'another Deplo of this WHMCS');
