@@ -63,13 +63,18 @@ final class Callback
         if (Capsule::schema()->hasTable(self::TABLE)) {
             return;
         }
-        Capsule::schema()->create(self::TABLE, function ($table) {
-            $table->engine = 'InnoDB';
-            $table->string('id', 191)->primary();
-            $table->integer('service_id');
-            $table->string('type', 64);
-            $table->integer('created_at');
-        });
+        try {
+            Capsule::schema()->create(self::TABLE, function ($table) {
+                $table->engine = 'InnoDB';
+                $table->string('id', 191)->primary();
+                $table->integer('service_id');
+                $table->string('type', 64);
+                $table->integer('created_at');
+            });
+        } catch (\Throwable $e) {
+            // Two first events at once: the other one made it.
+            Capsule::schema()->hasTable(self::TABLE) || throw $e;
+        }
     }
 
     /** @return int[] the servers in WHMCS whose callback secret signed this body */
@@ -111,7 +116,9 @@ final class Callback
         if (!$found || (int) $found['id'] !== $id || !in_array((int) $found['serverid'], $servers, true)) {
             return 'No such service here';
         }
-        $result = Capsule::connection()->transaction(function () use ($event, $id, $found) {
+        $result = Capsule::connection()->transaction(function () use ($event, $id, &$found) {
+            // One event of a service at a time, starting from what the one before left.
+            $found['status'] = Capsule::table('tblhosting')->where('id', $id)->lockForUpdate()->value('domainstatus');
             $at = (int) strtotime($event['created_at']);
             $new = Capsule::table(self::TABLE)->insertOrIgnore(['id' => $event['id'], 'service_id' => $id, 'type' => $event['type'], 'created_at' => $at]);
             if (!$new) {
@@ -133,17 +140,18 @@ final class Callback
     private static function emailOnce(string $eventId, int $id, int $client, string $url, bool $first): void
     {
         $sent = ['id' => "$eventId-email", 'service_id' => $id, 'type' => 'email', 'created_at' => time()];
-        if (Capsule::table(self::TABLE)->where('id', $sent['id'])->exists()) {
-            return;
-        }
         try {
-            $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
-            Service::emailActivationLink($id, $url, $language);
+            // The row comes first: a second delivery waits for it, and an email that fails takes it away again.
+            Capsule::connection()->transaction(function () use ($sent, $id, $client, $url) {
+                if (Capsule::table(self::TABLE)->insertOrIgnore($sent)) {
+                    $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
+                    Service::emailActivationLink($id, $url, $language);
+                }
+            });
         } catch (DeploError $e) {
             $first && logActivity("Deplo: WHMCS could not send the activation link of service $id. Deplo tries again for a day. " . $e->getMessage(), $client);
             throw $e;
         }
-        Capsule::table(self::TABLE)->insertOrIgnore($sent);
     }
 
     /** Orders cancelled while Deplo was preparing them: WHMCS does not call the module for those. */
