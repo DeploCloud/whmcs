@@ -108,7 +108,7 @@ final class Service
     private static function id(array $params): string
     {
         // An addon comes with the number of its parent service: closing it would close the parent.
-        if (!empty($params['addonId'])) {
+        if (!empty($params['addonId']) || ($params['model'] ?? null) instanceof \WHMCS\Service\Addon) {
             throw new DeploError('Sell Deplo as a product, not as a product addon.');
         }
         return (string) $params['serviceid'];
