@@ -10,6 +10,10 @@ final class Service
     /** Runs a WHMCS command, which answers "success" or a message for the staff. */
     public static function command(string $action, callable $work): string
     {
+        // A status we change from a callback could make WHMCS run the command too, and Deplo did it already.
+        if (Callback::$answering) {
+            return 'success';
+        }
         try {
             $work();
             return 'success';

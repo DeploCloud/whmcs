@@ -17,9 +17,13 @@ final class Callback
     private const STATUSES = ['suspended' => 'Suspended', 'active' => 'Active', 'closing' => 'Terminated'];
     private const CLOSED = ['Terminated', 'Cancelled', 'Fraud'];
 
+    /** True while an event is handled: no command may reach Deplo then. */
+    public static bool $answering = false;
+
     /** @return array{int, string} HTTP status and a word for whoever reads the logs of Deplo */
     public static function receive(string $body, string $signature, int $now): array
     {
+        self::$answering = true;
         try {
             $servers = self::signedBy($body, $signature, $now);
         } catch (\Throwable) {
