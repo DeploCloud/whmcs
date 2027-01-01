@@ -13,6 +13,7 @@ final class Customer
     public static function creation(array $params): array
     {
         $client = $params['clientsdetails'];
+        $client['language'] = Texts::language($client['language'] ?? null);
         return ['id' => (string) $params['userid']] + self::nameAndLanguage($client) + ['email' => self::text($client['email'])];
     }
 

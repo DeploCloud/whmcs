@@ -43,7 +43,7 @@ final class Client
         for ($attempt = 1; ; $attempt++) {
             [$status, $answer, $retryAfter, $failure] = $this->send($method, $path, $json);
             $this->log($action, "$method {$this->base}$path\n$json", $status ? "HTTP $status\n$answer" : $failure, str_ends_with($path, '-link'));
-            if ($status !== 429 || $attempt === 3 || $retryAfter < 1 || $retryAfter > $patience) {
+            if (!in_array($status, [429, 503], true) || $attempt === 3 || $retryAfter < 1 || $retryAfter > $patience) {
                 break;
             }
             sleep($retryAfter);

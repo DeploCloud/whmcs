@@ -144,14 +144,20 @@ final class Texts
         ],
     ];
 
-    /** @param ?string $language as WHMCS writes it, for example "italian"; empty is the default of the site */
+    /** @param ?string $language as WHMCS writes it, for example "italian" */
     public static function locale(?string $language): ?string
     {
         return self::LOCALES[strtolower((string) $language)] ?? null;
     }
 
+    /** A client who never chose a language has none in WHMCS, and reads the one of the site. */
+    public static function language(?string $chosen): string
+    {
+        return $chosen ?: (string) (localAPI('GetConfigurationValue', ['setting' => 'Language'])['value'] ?? '');
+    }
+
     public static function for(?string $language): array
     {
-        return self::ALL[self::locale($language) ?? 'en'];
+        return self::ALL[self::locale(self::language($language)) ?? 'en'];
     }
 }
