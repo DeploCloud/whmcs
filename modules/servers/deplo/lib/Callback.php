@@ -50,9 +50,14 @@ final class Callback
     /** Remembers when the billing itself changed the state, so that an older event arriving late does not undo it. */
     public static function billingAsked(int $serviceId): void
     {
+        self::remember("billing-$serviceId", $serviceId, 'billing');
+    }
+
+    private static function remember(string $id, int $serviceId, string $type): void
+    {
         try {
             self::createTable();
-            Capsule::table(self::TABLE)->updateOrInsert(['id' => "billing-$serviceId"], ['service_id' => $serviceId, 'type' => 'billing', 'created_at' => time()]);
+            Capsule::table(self::TABLE)->updateOrInsert(['id' => $id], ['service_id' => $serviceId, 'type' => $type, 'created_at' => time()]);
         } catch (\Throwable $e) {
             logModuleCall('deplo', 'Callback table', '', get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
         }
@@ -130,7 +135,7 @@ final class Callback
             self::apply($event, $id, $found);
             return 'Done';
         });
-        if (($url = Service::url($event['activation_url'] ?? null)) && !in_array($found['status'], self::CLOSED, true)) {
+        if (($url = Service::url($event['activation_url'] ?? null)) && !self::isClosed($id, $found['status'])) {
             self::emailOnce($event['id'], $id, (int) $found['clientid'], $url, $result === 'Done');
         }
         return $result;
@@ -154,7 +159,13 @@ final class Callback
         }
     }
 
-    /** Orders cancelled while Deplo was preparing them: WHMCS does not call the module for those. */
+    /** The cron closes the service in Deplo, if it is still closed in WHMCS then. */
+    public static function closeLater(int $id): void
+    {
+        self::remember("close-$id", $id, 'close');
+    }
+
+    /** A service cancelled while Deplo was preparing it, which WHMCS does not tell, or when Deplo could not close it. */
     public static function closeCancelled(): void
     {
         if (!Capsule::schema()->hasTable(self::TABLE)) {
@@ -163,7 +174,7 @@ final class Callback
         foreach (Capsule::table(self::TABLE)->where('type', 'close')->get() as $row) {
             $id = (int) $row->service_id;
             $service = Capsule::table('tblhosting')->where('id', $id)->first();
-            if ($service && in_array($service->domainstatus, self::CLOSED, true)) {
+            if ($service && self::isClosed($id, $service->domainstatus)) {
                 try {
                     $server = Capsule::table('tblservers')->where('id', $service->server)->first();
                     (new Client(Service::connection($server)))->call('TerminateAccount', 'state', 'POST', "/services/$id/terminate");
@@ -171,10 +182,20 @@ final class Callback
                     // The next run tries again, and the module log has the reason.
                     continue;
                 }
-                logActivity("Deplo: service $id was cancelled while Deplo was preparing it. Now it is closed there too.", (int) $service->userid);
+                logActivity("Deplo: service $id was cancelled before Deplo could close it. Now it is closed there too.", (int) $service->userid);
             }
             Capsule::table(self::TABLE)->where('id', $row->id)->delete();
         }
+    }
+
+    /** When an order is cancelled WHMCS may leave its pending services as they are. */
+    private static function isClosed(int $id, string $status): bool
+    {
+        if ($status !== 'Pending') {
+            return in_array($status, self::CLOSED, true);
+        }
+        $order = Capsule::table('tblorders')->where('id', Capsule::table('tblhosting')->where('id', $id)->value('orderid'))->value('status');
+        return in_array($order, ['Cancelled', 'Fraud'], true);
     }
 
     /** WHMCS filed "Deplo is preparing this service" as a failed Create, for the staff to look at. */
@@ -199,10 +220,11 @@ final class Callback
     {
         $service = $event['service'];
         $client = (int) $found['clientid'];
-        $closed = in_array($found['status'], self::CLOSED, true);
+        $closed = self::isClosed($id, $found['status']);
         switch ($event['type']) {
             case 'service.ready':
                 if ($closed) {
+                    // Not closeLater(): if this cannot be saved, Deplo has to send the event again.
                     Capsule::table(self::TABLE)->insertOrIgnore(['id' => "close-$id", 'service_id' => $id, 'type' => 'close', 'created_at' => time()]);
                     break;
                 }

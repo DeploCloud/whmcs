@@ -124,7 +124,12 @@ function deplo_TerminateAccount(array $params): string
             (new Client($params))->call('TerminateAccount', 'state', 'POST', Service::path($params, 'terminate'));
         } catch (DeploError $e) {
             // WHMCS also closes the orders nobody paid, and Deplo never had those.
-            if ($e->reason !== 'service_not_found' || Capsule::table('tblhosting')->where('id', $id)->value('domainstatus') !== 'Pending') {
+            if ($e->reason !== 'service_not_found') {
+                // WHMCS may give up and write Cancelled anyway: then the cron closes it.
+                Callback::closeLater($id);
+                throw $e;
+            }
+            if (Capsule::table('tblhosting')->where('id', $id)->value('domainstatus') !== 'Pending') {
                 throw $e;
             }
         }
