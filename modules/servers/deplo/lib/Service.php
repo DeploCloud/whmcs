@@ -116,6 +116,9 @@ final class Service
 
     private static function product(array $params): string
     {
+        if ((int) ($params['qty'] ?? 1) > 1) {
+            throw new DeploError('This order has a quantity above 1, and Deplo would make only one service. In the WHMCS product choose "Multiple Services", not "Scaling Service".');
+        }
         return trim($params['configoption1'] ?? '')
             ?: throw new DeploError('Choose the Deplo product in the Module Settings of this WHMCS product.');
     }
@@ -128,7 +131,8 @@ final class Service
             if (!str_starts_with((string) $name, 'deplo_')) {
                 continue;
             }
-            if (!ctype_digit((string) $value)) {
+            // A Yes/No option left off can come empty.
+            if (!ctype_digit((string) ($value ?: 0))) {
                 throw new DeploError("The configurable option $name must be a whole number, not \"$value\".");
             }
             if ((int) $value > 0) {

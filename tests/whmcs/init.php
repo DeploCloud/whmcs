@@ -14,6 +14,7 @@ $capsule->addConnection([
     'charset' => 'utf8', 'collation' => 'utf8_unicode_ci', 'strict' => true,
 ]);
 $capsule->setAsGlobal();
+require_once __DIR__ . '/Queue.php';
 
 define('WHMCS', true);
 
@@ -42,7 +43,7 @@ function localAPI(string $command, array $values = []): array
         'GetClientsProducts' => stub_products((int) $values['serviceid']),
         'UpdateClientProduct' => stub_update($values),
         'SendEmail' => stub_email($values),
-        'DecryptPassword' => ['result' => 'success', 'password' => base64_decode($values['password2'])],
+        'DecryptPassword' => ['result' => 'success', 'password' => (string) base64_decode($values['password2'])],
         'GetClientsDetails' => ['result' => 'success', 'client' => json_decode(WHMCS\Database\Capsule::table('stub_clients')->where('id', $values['clientid'])->first()->data, true)],
         default => ['result' => 'error', 'message' => "The stand-in has no $command"],
     };

@@ -157,7 +157,7 @@ function lastRequest(string $action): array
 }
 
 test('create sends only number, name, email and language of the customer', 'fake', function () {
-    $service = order(['domain' => 'flows.example.com', 'options' => ['deplo_memory_mb' => '1024', 'deplo_dedicated_ips' => 0, 'Support level' => 'Gold']]);
+    $service = order(['domain' => 'flows.example.com', 'options' => ['deplo_memory_mb' => '1024', 'deplo_dedicated_ips' => 0, 'deplo_disk_gb' => '', 'Support level' => 'Gold']]);
     same('success', whmcs('CreateAccount', $service), 'created');
     $id = (string) $service['id'];
     same([
@@ -517,10 +517,44 @@ test('callback: wrong, missing, old or foreign signature', 'fake', function () {
     same(401, callback($body, null, $now + 360)[0], 'from the future');
     $signature = "t=$now,v1=" . hash_hmac('sha256', "$now.$body", getenv('DEPLO_CALLBACK_SECRET'));
     same(401, callback(str_replace('evt_', 'evt_x', $body), $signature)[0], 'changed on the way');
-    same(200, callback($body, null, $now, 'another-deplo')[0], 'another Deplo of this WHMCS');
+    same(200, callback($body, null, $now, 'another-deplo-of-the-same-whmcs-43-letters_')[0], 'another Deplo of this WHMCS');
     same('Pending', row($service)['domainstatus'], 'nothing happened');
     same(200, callback($body)[0], 'the right one');
     same('Active', row($service)['domainstatus'], 'active');
+});
+
+test('callback: WHMCS 9.1 keeps the secret encrypted', 'fake', function () {
+    global $db;
+    fake('set', ['ready_after' => 600]);
+    $service = order();
+    whmcs('CreateAccount', $service);
+    $plain = getenv('DEPLO_CALLBACK_SECRET');
+    $save = fn (string $value) => $db->prepare('UPDATE tblservers SET accesshash = ? WHERE id = ?')->execute([$value, SERVER_ID]);
+    $save(base64_encode($plain));
+    try {
+        $body = happens('service.ready', $service, ['only_build' => true])['body'];
+        same(401, callback($body, null, null, 'guess')[0], 'another secret');
+        same(401, callback($body, null, null, base64_encode($plain))[0], 'the encrypted text is not the secret');
+        same(200, callback($body)[0], 'the secret');
+        same('Active', row($service)['domainstatus'], 'active');
+    } finally {
+        $save($plain);
+    }
+});
+
+test('callback: the order leaves the Module Queue once it is ready', 'fake', function () {
+    fake('set', ['ready_after' => 600]);
+    $service = order();
+    whmcs('CreateAccount', $service);
+    happens('service.ready', $service);
+    same([['service', $service['id'], 'deplo', 'CreateAccount']], logged('queue'), 'resolved');
+});
+
+test('a quantity is refused: it would be paid and not delivered', 'fake', function () {
+    $service = order();
+    has('quantity', whmcs('CreateAccount', $service, ['qty' => 3]), 'message');
+    same([], logged('module'), 'Deplo is not asked');
+    same('success', whmcs('CreateAccount', $service, ['qty' => '1']), 'one is fine');
 });
 
 test('callback: the same event twice', 'fake', function () {

@@ -15,7 +15,7 @@ $settings = [
     'WHMCS_DB' => '/tmp/db.sock', 'WHMCS_LANGUAGE_FILE' => "$dir/language", 'WHMCS_URL' => 'https://billing.example.com/', 'WHMCS_MAIL_BROKEN_FLAG' => "$dir/mail-broken",
     'WHMCS_API_BROKEN_FLAG' => "$dir/api-broken",
     'FAKE_STATE' => "$dir/fake.json", 'CALLBACK_URL' => "http://127.0.0.1:$webPort/modules/servers/deplo/callback.php",
-    'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)), 'DEPLO_CALLBACK_SECRET' => getenv('DEPLO_CALLBACK_SECRET') ?: 'cbs_bench_' . bin2hex(random_bytes(12)),
+    'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)), 'DEPLO_CALLBACK_SECRET' => getenv('DEPLO_CALLBACK_SECRET') ?: 'cbs-bench_' . bin2hex(random_bytes(16)) . 'Z',
     'PHP_CLI_SERVER_WORKERS' => '4',
 ];
 touch($settings['WHMCS_API_BROKEN_FLAG'] . '.off');
@@ -62,7 +62,7 @@ $connection = [
 ];
 
 // Server 9 is another Deplo, which is off.
-$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?, '', ?, ?, ?, ?), (9, 'deplo', '127.0.0.1', '', 'eA==', 'another-deplo', '', 9), (10, 'cpanel', 'cpanel.example.com', '', 'eA==', 'x', 'on', NULL)")
+$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?, '', ?, ?, ?, ?), (9, 'deplo', '127.0.0.1', '', 'eA==', 'another-deplo-of-the-same-whmcs-43-letters_', '', 9), (10, 'cpanel', 'cpanel.example.com', '', 'eA==', 'x', 'on', NULL)")
     ->execute([SERVER_ID, $connection['serverhostname'], base64_encode($settings['DEPLO_KEY']), $settings['DEPLO_CALLBACK_SECRET'], $connection['serversecure'] ? 'on' : '', $connection['serverport'] ?: null]);
 
 $nextId = $real ? time() : 1000;

@@ -76,12 +76,27 @@ final class Callback
         }
         $servers = [];
         foreach (Capsule::table('tblservers')->where('type', 'deplo')->get() as $server) {
-            $secret = trim((string) $server->accesshash);
+            $secret = self::secret(trim((string) $server->accesshash));
             if ($secret !== '' && hash_equals(hash_hmac('sha256', "$found[1].$body", $secret), $found[2])) {
                 $servers[] = (int) $server->id;
             }
         }
         return $servers;
+    }
+
+    /** WHMCS encrypts the Access Hash since 9.1, and servers saved before can still have it plain. */
+    private static function secret(string $saved): string
+    {
+        $pattern = '~^[\w-]{43}$~D';
+        if ($saved === '' || preg_match($pattern, $saved)) {
+            return $saved;
+        }
+        try {
+            $secret = trim((string) (Service::whmcs('DecryptPassword', ['password2' => $saved])['password'] ?? ''));
+        } catch (DeploError) {
+            return '';
+        }
+        return preg_match($pattern, $secret) ? $secret : '';
     }
 
     private static function once(array $event, array $servers): string
@@ -150,6 +165,18 @@ final class Callback
         }
     }
 
+    /** WHMCS filed "Deplo is preparing this service" as a failed Create, for the staff to look at. */
+    private static function leaveQueue(int $id): void
+    {
+        try {
+            if (is_callable(['WHMCS\Module\Queue', 'resolve'])) {
+                \WHMCS\Module\Queue::resolve('service', $id, 'deplo', 'CreateAccount');
+            }
+        } catch (\Throwable $e) {
+            logModuleCall('deplo', 'Module Queue', $id, get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
+        }
+    }
+
     private static function overruled(string $type, int $id, int $at): bool
     {
         $by = self::OVERRULED_BY[$type] ?? [];
@@ -173,6 +200,7 @@ final class Callback
                 if ($found['status'] === 'Pending') {
                     Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Active']);
                 }
+                self::leaveQueue($id);
                 break;
             case 'service.address_changed':
                 Service::save($id, $service);

@@ -22,6 +22,7 @@ part() {
   docker run --rm --memory 512m --network "$network" -e "PART=$1/$parts" \
     -e DEPLO_URL -e DEPLO_KEY -e DEPLO_PRODUCT -e DEPLO_BIGGER_PRODUCT -e DEPLO_CALLBACK_SECRET -e CALLBACK_PORT \
     -v "$root/modules:/whmcs/modules:ro" -v "$root/tests/whmcs/init.php:/whmcs/init.php:ro" \
+    -v "$root/tests/whmcs/Queue.php:/whmcs/Queue.php:ro" \
     -v "$root/tests:/tests:ro" "$image" php /tests/run.php "$2"
 }
 if [ "$parts" = 1 ]; then

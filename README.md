@@ -22,7 +22,7 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
    | Secure | Ticked: the module refuses to send the key without SSL |
 
    Press **Test Connection**, then put the server in a server group.
-4. Create a product, choose the module **Deplo Hosting** and the server group, then pick the
+4. Create a product of type **Other**, choose the module **Deplo Hosting** and the server group, then pick the
    **Deplo product** from the menu.
    For a Managed product, untick **Require Domain**: Deplo refuses an order with a domain.
 5. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
@@ -53,7 +53,8 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 ## Good to know
 
 - **"Deplo is preparing this service"** after an order is normal: an app takes a few minutes. WHMCS
-  shows it as an error, but the service becomes active by itself when Deplo calls back.
+  shows it as an error, but the service becomes active by itself when Deplo calls back, and the entry
+  leaves the **Module Queue**.
 - **Every command can be repeated** without damage. **Create** on an order that failed starts it again.
 - **Cancel the closure** is a button in the service page: until Deplo deletes a closed service, it
   brings it back, suspended. **Unsuspend** then starts it.
@@ -65,7 +66,8 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
   is ready.
 - **Terminate a service before you delete it**, or its client, in WHMCS: deleting does not reach any module,
   and the service goes on in Deplo. To give a service to another client, move it in Deplo too.
-- **One service for each order line.** Deplo does not read the quantity of a "Scaling Service" product.
+- **One service for each order line.** To sell quantities choose "Multiple Services". With "Scaling Service"
+  the module refuses an order above 1, so that nobody pays for services that do not exist.
 - **Customers read** English, Italian, Spanish, German, French or Brazilian Portuguese, as
   chosen on the page or set in their profile, or the language of your WHMCS when they never chose one. Any
   other language gets English.
