@@ -14,9 +14,9 @@ esac
 php=${PHP:-$default_php}
 libraries=${LIBRARIES:-$libraries}
 image=deplo-whmcs-bench:$version-$php-$(printf %s "$libraries" | cksum | cut -d' ' -f1)
-parts=${PARTS:-8}
+parts=${PARTS:-${1:+1}}
+parts=${parts:-8}
 network=none
-[ -z "${1:-}" ] || parts=1
 [ -z "${DEPLO_URL:-}" ] || { parts=1; network=host; }
 docker build -q -t "$image" --build-arg "PHP=$php" --build-arg "LIBRARIES=$libraries" --build-arg "THEMES_TAG=$tag" \
   --build-arg "THEMES=$themes" "$root/tests" >/dev/null

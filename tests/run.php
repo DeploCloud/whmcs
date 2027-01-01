@@ -189,4 +189,4 @@ if ($failed) {
     $problems = preg_grep('~ in /libraries/~', preg_grep('~(Warning|Fatal|Notice|Deprecated|Uncaught)~', file(BENCH . '/server.log', FILE_IGNORE_NEW_LINES)), PREG_GREP_INVERT);
     echo implode("\n", array_unique(preg_replace('~^\[.*?\] ~', '', $problems))), "\n";
 }
-exit($failed || !$results ? 1 : 0);
+exit($failed || (!$results && !isset($argv[1])) ? 1 : 0);

@@ -20,7 +20,11 @@ final class Callback
     /** @return array{int, string} HTTP status and a word for whoever reads the logs of Deplo */
     public static function receive(string $body, string $signature, int $now): array
     {
-        $servers = self::signedBy($body, $signature, $now);
+        try {
+            $servers = self::signedBy($body, $signature, $now);
+        } catch (\Throwable) {
+            return [500, 'Not saved, try again'];
+        }
         if (!$servers) {
             return [401, 'Wrong signature'];
         }
