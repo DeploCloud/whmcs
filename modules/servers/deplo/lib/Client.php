@@ -110,12 +110,18 @@ final class Client
         if ($hasLink) {
             $answer = self::hideLinks($answer);
         }
-        logModuleCall('deplo', $action, $this->hide($request), $this->hide($answer), '', [$this->key]);
+        logModuleCall('deplo', $action, self::savable($this->hide($request)), self::savable($this->hide($answer)), '', [$this->key]);
     }
 
     private function hide(string $text): string
     {
         return str_replace($this->key, '[hidden]', $text);
+    }
+
+    /** The tables of WHMCS cannot hold an emoji: they cut the text there, or refuse it. */
+    public static function savable(string $text): string
+    {
+        return preg_replace('~[\x{10000}-\x{10FFFF}]~u', '?', $text) ?? $text;
     }
 
     /** A login or activation link opens an account: it must not stay in a log. */

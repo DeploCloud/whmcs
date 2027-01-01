@@ -47,7 +47,7 @@ final class Callback
             $result = $e instanceof DeploError ? $e->getMessage() : get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine();
             $status = 500;
         }
-        logModuleCall('deplo', 'Callback ' . $event['type'], Client::hideLinks($body), $result);
+        logModuleCall('deplo', 'Callback ' . $event['type'], Client::savable(Client::hideLinks($body)), $result);
         return [$status, $status === 200 ? $result : 'Not saved, try again'];
     }
 
@@ -254,7 +254,7 @@ final class Callback
                 $closed || Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Terminated']);
                 break;
             case 'service.failed':
-                logActivity("Deplo: service $id could not be created. " . ($service['error']['message'] ?? ''), $client);
+                logActivity("Deplo: service $id could not be created. " . Client::savable($service['error']['message'] ?? ''), $client);
                 break;
             case 'service.usage_warning':
                 $warning = $event['warning'];
