@@ -416,12 +416,17 @@ Check these first, in this order, on the first shop with a real licence.
 7. **Engine not fixed (E17)**: on MyISAM a failed event is never applied.
 8. **Alignment (certain, E51)**: our rows are centred, the official ones are not.
 
-**In the stand-in, `tests/whmcs/init.php` and `tests/Dockerfile`**
+**Since then:** 1, 2, 4, 5, 7 and 8 are fixed. 1 needed only our side: `callback.php` answers 503 whenever WHMCS stops before our code. 3 and 6 wait
+for a real WHMCS.
 
-1. `'strict' => true` is the opposite of what WHMCS asks for (E10). It hides cut text. Run non-strict by default, strict as a second pass.
-2. Libraries: 7.30 and the latest 3.1 instead of 7.12.0 and 3.1.48 (E4, E6); nothing for 9.x by default (9.48.0 and 4.5.3).
-3. Default PHP is 8.1, which 9.0 and 9.1 refuse (E2). Pairs to run: 8.13 on 8.1 and 8.3, 9.0 on 8.2 and 8.3, 9.1 on 8.2 and 8.4.
-4. Emails are rendered with no security policy, so a forbidden modifier passes the tests and fails in a shop (E77).
-5. Our template is rendered alone. The real page adds the wrapper, the tabs, the usage tab and the status card (E50, E52).
-6. Nothing simulates: service status on the page (E64), `$_SESSION['Language']` (E72), a maintenance or update answer before our code (E32, E34), missing `CREATE` (E19), different PHP and MySQL time zones (E21).
-7. It throws on every notice, and WHMCS hides them (E28). Stricter on purpose: keep it.
+## In the simulator
+
+`init.php` is the database connection, the log, the hooks and the pages WHMCS shows instead of ours (sections 2 to 4); `Pages.php` the client area in the
+official themes (5); `Template.php` Smarty with its policies (7).
+
+- **Both ways**, one at a time, in every test that meets them: E11, E29, E30, E32, E34, E35, E53, E64, E65.
+- **Profiles:** 8.13 (PHP 8.1, 8.3), 9.0 (8.2, 8.3) and 9.1 (8.2, 8.4), with the libraries of E4 and the themes of E48. PHP and MySQL are in different time zones (E20, E21).
+- **Not simulated:** sidebar, header and footer of the themes, the texts of WHMCS (the page prints their keys), jQuery, a real web server with its own rules (E37, E38),
+  ionCube. The cipher of `encrypt()` is not the real one.
+- **MariaDB, not MySQL.** E3 recommends MySQL 8. MariaDB is stricter when two events change one service together ("Record has changed since last read").
+- **Stricter on purpose:** every PHP notice of the module fails the test, and WHMCS hides them (E28).

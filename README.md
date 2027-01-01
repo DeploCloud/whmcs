@@ -63,7 +63,7 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 - **A client edited in WHMCS** gets the new name and language in Deplo too. A new email arrives only
   until the customer activates the account: after that, Deplo keeps the one it has.
 - **An order cancelled while Deplo is preparing it** is closed in Deplo by the cron of WHMCS, as soon as it
-  is ready.
+  is ready. The same for a service cancelled while Deplo could not close it.
 - **Terminate a service before you delete it**, or its client, in WHMCS: deleting does not reach any module,
   and the service goes on in Deplo. To give a service to another client, move it in Deplo too.
 - **One service for each order line.** To sell quantities choose "Multiple Services". With "Scaling Service"
@@ -78,15 +78,20 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 
 ## Tests
 
-They need only Docker. A small stand-in for WHMCS, on MariaDB with the same database library and Smarty,
-calls every function of the module, against a stand-in for Deplo, and checks every exchange against the
-API contract:
+They need only Docker. A simulator of WHMCS drives the module the way a shop does: orders, payments, the cron,
+buttons and pages, on the real tables, libraries and themes of WHMCS. On the other side is a stand-in for Deplo, and
+every exchange is checked against the API contract:
 
 ```sh
-tests/run.sh                                    # everything, under a minute
+tests/run.sh                                    # everything on WHMCS 9.1, about a minute
+WHMCS=8.13 tests/run.sh                         # or 9.0
 tests/run.sh callback                           # only the tests with "callback" in the name
 PHP=8.3 tests/run.sh                            # another PHP
 ```
+
+WHMCS is closed source, so the simulator follows its public documentation: `tests/whmcs/spec` has every fact with its
+source. Where nobody knows what WHMCS does, each test runs again the other way, and the module has to pass both.
+No code of WHMCS is in this repository, and the themes are downloaded only into the test image.
 
 Against a real Deplo, change only the address and the key:
 

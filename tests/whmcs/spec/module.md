@@ -277,7 +277,7 @@ To check on a real WHMCS, in this order.
 
 ## Bugs visible in the module
 
-Read on 2027-01-01 in the working copy, which others were changing (HEAD d6be87b plus changes). Not run on a WHMCS.
+Read on 2027-01-01, at d6be87b. **Since then:** B1, B2 and B3 are fixed, B4 and B6 are in the README, B5 waits for a real WHMCS.
 
 - **B1. On WHMCS 9.1 every callback is refused.** `Callback::signedBy` uses `tblservers.accesshash` as it is, but 9.1 stores it encrypted (M18). The signature never matches: orders in preparation never become active, no activation link, no status changes. Test Connection still passes, because it reads `$params`. Fix: try the stored value and `decrypt()` of it. Test both forms.
 - **B2. A quantity above 1 is billed but not delivered.** With "Scaling Service" the customer pays N times and Deplo makes one service; `qty` is never read (M20). Smallest fix: refuse `qty` > 1 with a clear message, and say so in the README.
@@ -288,20 +288,12 @@ Read on 2027-01-01 in the working copy, which others were changing (HEAD d6be87b
 
 Already right, and now backed by a source: `!empty()` on `secure`, the template in the module folder, the `deplo_` prefix, escaping in the admin tab, accepting int and string quantities, the site language when `language` is empty, decoding of entities, the "Save Changes" line in the README.
 
-## What the simulator has to change
+## In the simulator
 
-`tests/whmcs/init.php` and `tests/run.php` against the facts above.
+`Module.php` calls the functions (sections 1 to 3), `Pages.php` draws what people see (4 to 6), `init.php` has the hooks and the log.
 
-| Today | Should be |
-| --- | --- |
-| `accesshash` plain in the table | plain for 8.13 and 9.0, encrypted in a 9.1 profile (M18) |
-| about 20 keys in `$params` | the full list (M9) |
-| 4 keys in `clientsdetails` | the full list, `language` empty by default (M22) |
-| `username` `mariorossi` with an empty domain | empty username, or a domain with its first 8 letters (M14) |
-| `serverport` empty when the address has none | `443` or `80` from `MetaData` (M16) |
-| `logModuleCall` always on, ignores `$replaceVars` | a switch, off by default, and masking by value (M49) |
-| names in plain text | entities, `D&#039;Angelo` (M23) |
-| status set only after `success` | also a Module Queue row after a failure (M27, M28) |
+- **Both ways**, one at a time, in every test that meets them: M18, M19, M23, M28, M36, M39, M51. In the code: `otherwise('M18')`.
+- **Not simulated:** the admin pages around our rows and buttons, `ChangePassword`, account sync, customer fields (`customfields` is always empty), what Save does to a product that is no longer listed (M36).
 
 [supported]: https://developers.whmcs.com/provisioning-modules/supported-functions/
 [core]: https://developers.whmcs.com/provisioning-modules/core-module-functions/

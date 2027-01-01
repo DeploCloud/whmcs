@@ -47,6 +47,8 @@ Spec for the simulator, versions 8.13 and 9.0. Checked on 2027-01-01. Where noth
 
 **L15. A `Pending` service in such an order.** ASSUMED: its status becomes `Cancelled` or `Fraud` with no module call. Else: it stays `Pending`. Breaks: see B1; with the alternative, `service.ready` would also make it `Active`.
 
+**L136. A `Suspended` service in such an order.** The page speaks only of active services. ASSUMED: its status changes with no module call, like L15. Else: Terminate runs. Breaks: the service stays suspended in Deplo for ever, and nobody knows.
+
 **L16. Set Back to Pending** sets the order and all its services to `Pending`. No module call is mentioned. DOCUMENTED [docs: order-management](https://docs.whmcs.com/8-13/orders/order-management/)
 
 **L17. Delete Order** deletes the order, its services and its invoice. By API only a `Cancelled` or `Fraud` order can be deleted. DOCUMENTED [docs: order-management](https://docs.whmcs.com/8-13/orders/order-management/) [dev: deleteorder](https://developers.whmcs.com/api-reference/deleteorder/)
@@ -309,6 +311,8 @@ Every table has `id` unless noted. "n" means it can be null. `money` is decimal(
 | **L131** | `tblemailtemplates` | text: `type`, `name`, `subject`, `message`, `attachments`, `fromname`, `fromemail`, `language`, `copyto`, `blind_copy_to`; int: `disabled`, `custom`, `plaintext` |
 | **L132** | `tblmodulequeue` | varchar: `service_type` 20, `module_name` 64, `module_action` 64; `service_id` int; `last_attempt` datetime; `last_attempt_error` text, never null; `num_retries` smallint; `completed` int. Public modules insert the same columns [github: openprovider/Openprovider-WHMCS-domains](https://github.com/openprovider/Openprovider-WHMCS-domains) |
 | **L133** | `tbladdonmodules` | `module`, `setting`, `value`, all text. Not used by us |
+| **L134** | `tblhostingaddons` | A product addon that was sold. int: `orderid`, `hostingid`, `addonid`, `userid`, `server`, `qty` (unsigned). text: `name`, `billingcycle`, `tax`, `paymentmethod`, `notes`. varchar: `subscriptionid` 128. money: `firstpaymentamount`, `setupfee`, `recurring`. date: `regdate`, `nextduedate` n, `nextinvoicedate`, `termination_date`, `proratadate`. enum: `status` (values of L20) |
+| **L135** | `tblbannedips` | `ip` text, `reason` text, `expires` datetime |
 
 ## ASSUMED facts that matter most to our module
 
@@ -324,9 +328,19 @@ Check these first on the day a real WHMCS is at hand.
 8. **L41**: whether a failed Terminate keeps the cancellation request open.
 9. **L64**: whether closing a client reaches the module.
 
+## In the simulator
+
+`schema.sql` has the tables, `Shop.php` orders, payments, upgrades and edits (sections 1, 3, 4, 6), `Cron.php` the cron (2), `Api.php` the local API (5).
+
+- **Both ways**, one at a time, in every test that meets them: L10, L13, L15, L36, L41, L52, L74, L77, L78, L91, L106.
+- **L68 is not one of them:** if a callback could not use the API, nothing could work. One test checks that Deplo then hears an error.
+- **Not simulated:** real payment gateways, credit, taxes, pro rata amounts, late fees, the emails of WHMCS itself, the fraud check, credit notes of 9.0, payment reversals (L43), the date of Override Auto-Suspend, domains.
+
 ## Bugs and risks already seen in the module
 
-Found by reading the module against the facts above. Nothing was run.
+Found on 2027-01-01 by reading the module against the facts above. **Since then:** B1, B2, B4 and B10 are fixed, and B5 no longer
+leaves a queue entry. B3: Deplo itself refuses to start what its staff suspended. B6 works, one call after the other. B7 and B8 are in the
+README. B9 is as described: the error comes back every day until the service is ready or the order is closed.
 
 - **B1. Order cancelled while Deplo is still preparing.** Terminate runs only for active services (L14), ours is `Pending`, so Deplo is never told. Later `service.ready` still emails the activation link, and the server runs without being billed. `lib/Callback.php`, case `service.ready`.
 - **B2. An email that cannot be sent undoes the activation.** `service.ready` saves the IP, sets `Active` and sends the email in one database transaction. If `SendEmail` answers an error (mail server down, a hook that stops it, perhaps L91), all is rolled back, Deplo gets a 500, and the service stays `Pending`. For a client who turned off product emails this could last for ever. `lib/Callback.php`, `once` and `apply`.

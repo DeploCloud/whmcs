@@ -17,7 +17,7 @@ final class Template
         }
         if ($compiled === 'theme') {
             $smarty->registerPlugin('function', 'lang', fn (array $args): string => (string) new Words($args['key']));
-            foreach (['strtolower', 'nl2br', 'substr', 'in_array', 'is_array', 'routePath'] as $function) {
+            foreach (['strtolower', 'nl2br', 'substr', 'in_array', 'is_array', 'routePath', 'file_exists', 'addslashes'] as $function) {
                 class_exists('Smarty\Smarty') && $smarty->registerPlugin('modifier', $function, $function);
             }
         }

@@ -14,21 +14,22 @@ concurrency:
 
 jobs:
   bench:
+    name: WHMCS ${{ matrix.whmcs }}, PHP ${{ matrix.php }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          # WHMCS 8
-          - php: "8.1"
-          - php: "8.2"
-          # Newer libraries than WHMCS 8 has
-          - php: "8.3"
-            libraries: "illuminate/database:^11 smarty/smarty:^5"
+          - { whmcs: "8.13", php: "8.1" }
+          - { whmcs: "8.13", php: "8.3" }
+          - { whmcs: "9.0", php: "8.2" }
+          - { whmcs: "9.0", php: "8.3" }
+          - { whmcs: "9.1", php: "8.2" }
+          - { whmcs: "9.1", php: "8.4" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: tests/run.sh
         env:
+          WHMCS: ${{ matrix.whmcs }}
           PHP: ${{ matrix.php }}
-          LIBRARIES: ${{ matrix.libraries }}
