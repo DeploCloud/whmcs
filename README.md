@@ -8,11 +8,11 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
 
 ## Install
 
-1. In Deplo, open **Hosting > Products** and make at least one product: WHMCS reads the list from there.
-2. Download the latest release and copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
+1. In Deplo, open **Settings > Origin > Products** and make at least one product: WHMCS reads the list from there.
+2. Download the [latest release](https://github.com/DeploCloud/whmcs/releases/latest) and copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
    Copy it: with a symbolic link the callbacks cannot find WHMCS.
-3. In Deplo, open **Hosting > Integrations** and connect a WHMCS billing. Copy the key and the callback
-   secret. As callback address, give `https://<your WHMCS>/modules/servers/deplo/callback.php`.
+3. In Deplo, open **Settings > Origin > Integrations** and connect a **WHMCS** billing with the address of your
+   WHMCS. Copy the key and the callback secret: Deplo shows them only once.
 4. In WHMCS, add a server of type **Deplo Hosting**:
 
    | Field | Value |
@@ -25,7 +25,7 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
    Press **Test Connection**, then put the server in a server group.
 5. Create a product of type **Other**, choose the module **Deplo Hosting** and the server group, then pick the
    **Deplo product** from the menu.
-   For a Managed product, untick **Require Domain**: Deplo refuses an order with a domain.
+   For a **Resource package**, untick **Require Domain**: Deplo refuses an order with a domain.
 6. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
    ready. If in Deplo you chose "the billing sends it", the module sends the link through WHMCS, and the contacts
    of the client who receive product emails get it too.

@@ -48,7 +48,7 @@ function deplo_ProductLoader(array $params): array
 {
     $products = (new Client($params))->call('ProductLoader', 'products', 'GET', '/products')['products'];
     return array_column($products, 'name', 'id')
-        ?: throw new DeploError('Deplo has no active product. Create one in Hosting > Products.');
+        ?: throw new DeploError('Deplo has no active product. Create one in Settings > Origin > Products.');
 }
 
 function deplo_TestConnection(array $params): array
