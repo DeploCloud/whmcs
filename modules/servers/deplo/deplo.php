@@ -150,7 +150,9 @@ function deplo_CancelTermination(array $params): string
     return Service::command('CancelTermination', function () use ($params) {
         (new Client($params))->call('CancelTermination', 'state', 'POST', Service::path($params, 'cancel-termination'));
         Callback::billingAsked((int) $params['serviceid']);
-        Service::whmcs('UpdateClientProduct', ['serviceid' => (int) $params['serviceid'], 'status' => 'Suspended']);
+        if (Capsule::table('tblhosting')->where('id', (int) $params['serviceid'])->value('domainstatus') !== 'Suspended') {
+            Service::whmcs('UpdateClientProduct', ['serviceid' => (int) $params['serviceid'], 'status' => 'Suspended']);
+        }
     });
 }
 
