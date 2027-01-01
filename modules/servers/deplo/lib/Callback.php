@@ -139,7 +139,14 @@ final class Callback
             self::apply($event, $id, $found);
             return 'Done';
         });
-        if (($url = Service::url($event['activation_url'] ?? null)) && !self::isClosed($id, $found['status'])) {
+        if (self::isClosed($id, $found['status'])) {
+            return $result;
+        }
+        if ($event['type'] === 'service.ready') {
+            // Not in the transaction: a conflict with the cron on this row would undo it all, and here it is ignored.
+            self::leaveQueue($id);
+        }
+        if ($url = Service::url($event['activation_url'] ?? null)) {
             self::emailOnce($event['id'], $id, (int) $found['clientid'], $url, $result === 'Done');
         }
         return $result;
@@ -238,7 +245,6 @@ final class Callback
                 if ($found['status'] === 'Pending') {
                     Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Active']);
                 }
-                self::leaveQueue($id);
                 break;
             case 'service.address_changed':
                 Service::save($id, $service);

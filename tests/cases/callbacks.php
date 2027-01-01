@@ -81,6 +81,17 @@ test('callback: while the cron runs', 'fake', function () {
     same(['closing', 'Active', 'Active'], [inDeplo($services[0])['state'], status($services[1]), status($services[2])], 'all right');
 });
 
+test('callback: while WHMCS changes the entry of the queue', 'fake', function () {
+    global $db;
+    fake('set', ['sent_by' => 'billing']);
+    $service = preparing();
+    $db->beginTransaction();
+    $db->exec("UPDATE tblmodulequeue SET num_retries = num_retries + 1 WHERE service_id = $service");
+    same(200, callbacks([event('service.ready', $service)], meanwhile: fn () => $db->commit())[0][0], 'received');
+    same('Active', status($service), 'status');
+    otherwise('M28') || same([], queue($service), 'nothing for the staff');
+});
+
 test('callback: it arrives while WHMCS waits for Create', 'fake', function () {
     fake('set', ['ready_after' => 1, 'tell_first' => true, 'sent_by' => 'billing']);
     $service = active();
