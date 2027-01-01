@@ -98,6 +98,27 @@ function createAndWait(array $service): void
     same('success', $result, 'created');
 }
 
+test('live: the callback of Deplo activates the order', 'live', function () {
+    global $products;
+    $service = order();
+    $result = whmcs('CreateAccount', $service);
+    $result === 'success' || has('preparing', $result, 'created or in preparation');
+    try {
+        for ($i = 0; $i < 600 && !array_filter(logged('module'), fn ($entry) => $entry['action'] === 'Callback service.ready'); $i++) {
+            sleep(1);
+        }
+        same('Active', row($service)['domainstatus'], 'active by itself');
+        $larger = ['product' => $products['large'], 'options' => ['deplo_dedicated_ips' => '1']] + $service;
+        same('success', whmcs('ChangePackage', $larger), 'a dedicated IP');
+        for ($i = 0; $i < 180 && !row($service)['dedicatedip']; $i++) {
+            sleep(1);
+        }
+        same(true, (bool) filter_var(row($service)['dedicatedip'], FILTER_VALIDATE_IP), 'its address arrives by itself');
+    } finally {
+        same('success', whmcs('TerminateAccount', $service), 'closed');
+    }
+});
+
 test('what other billings can ask, and WHMCS does not', 'any', function () {
     global $connection;
     $service = order();
@@ -238,6 +259,9 @@ test('too many requests: waits as told, then goes on', 'fault', function () {
     $from = microtime(true);
     same('success', whmcs('CreateAccount', $service), 'created');
     same(true, microtime(true) - $from >= 2, 'waited');
+    $working = ['status' => 503, 'headers' => ['Retry-After' => '1'], 'body' => '{"error":{"code":"unavailable","message":"Deplo is still working on this service.","owner":"deplo"}}'];
+    fake('set', ['answers' => [$working]]);
+    same('success', whmcs('SuspendAccount', $service), 'Deplo was busy with the service');
     fake('set', ['answers' => [['headers' => ['Retry-After' => '3600']] + $busy]]);
     $from = microtime(true);
     has('Too many requests', whmcs('SuspendAccount', $service), 'a long wait is not worth it');
@@ -326,11 +350,16 @@ test('client area', 'fake', function () {
     same(['Attivo', "https://n8n-{$service['id']}.apps.example.com", '203.0.113.10', true, ''], [
         $page['vars']['deplo_state'], $page['vars']['deplo_url'], $page['vars']['deplo_ips'], $page['vars']['deplo_can_enter'], $page['vars']['deplo_message'],
     ], 'values');
-    $template = file_get_contents('/whmcs/modules/servers/deplo/clientarea.tpl');
-    preg_match_all('~\$(deplo_\w+)~', $template, $used);
-    same([], array_values(array_diff($used[1], array_keys($page['vars']))), 'the template uses only these');
+    $html = stub_smarty('/whmcs/modules/servers/deplo/clientarea.tpl', $page['vars']);
+    foreach (['Attivo', "href=\"https://n8n-{$service['id']}.apps.example.com\"", '203.0.113.10', "&amp;id={$service['id']}&amp;dosinglesignon=1", 'Apri il tuo pannello'] as $part) {
+        has($part, $html, 'the page');
+    }
+    $html = stub_smarty('/whmcs/modules/servers/deplo/clientarea.tpl', ['deplo_state' => '<b>x</b>'] + $page['vars']);
+    same(false, str_contains($html, '<b>'), 'nothing from Deplo is read as HTML');
     whmcs('TerminateAccount', $service);
-    same(false, whmcs('ClientArea', $service)['vars']['deplo_can_enter'], 'nothing to enter once closed');
+    $page = whmcs('ClientArea', $service);
+    same(false, $page['vars']['deplo_can_enter'], 'nothing to enter once closed');
+    same(false, str_contains(stub_smarty('/whmcs/modules/servers/deplo/clientarea.tpl', $page['vars']), 'dosinglesignon'), 'no button either');
 });
 
 test('the customer reads six languages, and English for the others', 'fake', function () {
@@ -347,12 +376,23 @@ test('the customer reads six languages, and English for the others', 'fake', fun
         $seen[] = $vars['deplo_text']['open'] . $down;
     }
     same(6, count(array_unique($seen)), 'all different');
-    foreach (['turkish', ''] as $language) {
-        $service['client']['language'] = $language;
-        same('Open your panel', whmcs('ClientArea', $service)['vars']['deplo_text']['open'], 'English');
-    }
+    $service['client']['language'] = 'turkish';
+    same('Open your panel', whmcs('ClientArea', $service)['vars']['deplo_text']['open'], 'English');
     $keys = array_map(fn ($texts) => array_keys($texts), Deplo\Whmcs\Texts::ALL);
     same(1, count(array_unique(array_map('json_encode', $keys))), 'the same texts in every language');
+});
+
+test('a client without a language has the one of the site', 'fake', function () {
+    file_put_contents(getenv('WHMCS_LANGUAGE_FILE'), 'italian');
+    try {
+        $service = order();
+        $service['client']['language'] = '';
+        whmcs('CreateAccount', $service);
+        same('it', lastRequest('CreateAccount')['customer']['locale'], 'in Deplo');
+        same('Apri il tuo pannello', whmcs('ClientArea', $service)['vars']['deplo_text']['open'], 'in WHMCS');
+    } finally {
+        unlink(getenv('WHMCS_LANGUAGE_FILE'));
+    }
 });
 
 test('a client edited in WHMCS: name and language reach Deplo', 'fake', function () {
@@ -436,6 +476,7 @@ test('resend the activation link, sent by WHMCS', 'fake', function () {
     same('Scegli la tua password', $email['customsubject'], 'in the language of the customer');
     same([$service['id'], 'https://panel.example.com/activate/one-time-token'], [$email['id'], $email['customvars']['deplo_activation_url']], 'email');
     same(false, str_contains(json_encode(logged('module')), 'one-time-token'), 'the link is not in the log');
+    has('<a href="https://panel.example.com/activate/one-time-token">', $email['sent'], 'what the customer receives');
     touch(getenv('WHMCS_MAIL_BROKEN_FLAG'));
     $result = whmcs('ResendActivationLink', $service);
     unlink(getenv('WHMCS_MAIL_BROKEN_FLAG'));

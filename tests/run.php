@@ -9,36 +9,47 @@ const FROM_WHMCS = ['CreateAccount' => 'Active', 'SuspendAccount' => 'Suspended'
 $real = getenv('DEPLO_URL') ?: null;
 $dir = sys_get_temp_dir() . '/bench';
 mkdir($dir);
-$webPort = random_int(20000, 39999);
+$webPort = (int) getenv('CALLBACK_PORT') ?: random_int(20000, 39999);
 $fakePort = $webPort + 1;
 $settings = [
-    'WHMCS_DB' => "$dir/whmcs.sqlite", 'WHMCS_URL' => 'https://billing.example.com/', 'WHMCS_MAIL_BROKEN_FLAG' => "$dir/mail-broken",
+    'WHMCS_DB' => '/tmp/db.sock', 'WHMCS_LANGUAGE_FILE' => "$dir/language", 'WHMCS_URL' => 'https://billing.example.com/', 'WHMCS_MAIL_BROKEN_FLAG' => "$dir/mail-broken",
     'FAKE_STATE' => "$dir/fake.json", 'CALLBACK_URL' => "http://127.0.0.1:$webPort/modules/servers/deplo/callback.php",
-    'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)), 'DEPLO_CALLBACK_SECRET' => 'cbs_bench_' . bin2hex(random_bytes(12)),
+    'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)), 'DEPLO_CALLBACK_SECRET' => getenv('DEPLO_CALLBACK_SECRET') ?: 'cbs_bench_' . bin2hex(random_bytes(12)),
     'PHP_CLI_SERVER_WORKERS' => '4',
 ];
 foreach ($settings as $name => $value) {
     putenv("$name=$value");
 }
 
-$db = new PDO('sqlite:' . $settings['WHMCS_DB'], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
-$db->exec('PRAGMA busy_timeout = 5000');
-$db->exec('CREATE TABLE tblservers (id INTEGER PRIMARY KEY, type TEXT, hostname TEXT, ipaddress TEXT, password TEXT, accesshash TEXT, secure TEXT, port TEXT)');
-$db->exec('CREATE TABLE stub_clients (id INTEGER PRIMARY KEY, data TEXT)');
-$db->exec("CREATE TABLE tblhosting (id INTEGER PRIMARY KEY, userid INTEGER, server INTEGER, domain TEXT, domainstatus TEXT DEFAULT 'Pending',
-    dedicatedip TEXT DEFAULT '', diskusage INTEGER DEFAULT 0, disklimit INTEGER DEFAULT 0, bwusage INTEGER DEFAULT 0, bwlimit INTEGER DEFAULT 0, lastupdate TEXT)");
-$db->exec('CREATE TABLE stub_log (id INTEGER PRIMARY KEY, kind TEXT, data TEXT)');
+$servers = [proc_open(['mariadbd', '--user=mysql', '--skip-networking', '--socket=' . $settings['WHMCS_DB'], '--innodb-buffer-pool-size=32M'],
+    [1 => ['file', "$dir/database.log", 'a'], 2 => ['file', "$dir/database.log", 'a']], $pipes)];
+for ($i = 0; !isset($db); $i++) {
+    try {
+        $db = new PDO("mysql:unix_socket={$settings['WHMCS_DB']}", 'root', '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    } catch (PDOException $e) {
+        $i < 200 ? usleep(100_000) : throw $e;
+    }
+}
+$db->exec('CREATE DATABASE whmcs CHARACTER SET utf8');
+$db->exec('USE whmcs');
+$db->exec('CREATE TABLE tblservers (id INT PRIMARY KEY, type TEXT, hostname TEXT, ipaddress TEXT, password TEXT, accesshash TEXT, secure TEXT, port INT NULL)');
+$db->exec('CREATE TABLE stub_clients (id INT PRIMARY KEY, data TEXT)');
+$db->exec("CREATE TABLE tblhosting (id INT PRIMARY KEY, userid INT NOT NULL, server INT NOT NULL, domain TEXT NOT NULL,
+    domainstatus ENUM('Pending','Active','Suspended','Terminated','Cancelled','Fraud','Completed') NOT NULL DEFAULT 'Pending',
+    dedicatedip TEXT NOT NULL DEFAULT '', diskusage INT NOT NULL DEFAULT 0, disklimit INT NOT NULL DEFAULT 0, bwusage INT NOT NULL DEFAULT 0,
+    bwlimit INT NOT NULL DEFAULT 0, lastupdate DATETIME NULL)");
+$db->exec('CREATE TABLE stub_log (id INT AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(20), data MEDIUMTEXT)');
 function serve(int $port, string ...$args): mixed
 {
     global $dir;
-    $process = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", ...$args], [1 => ['file', "$dir/server.log", 'a'], 2 => ['file', "$dir/server.log", 'a']], $pipes);
+    $process = proc_open([PHP_BINARY, '-S', (getenv('CALLBACK_PORT') ? '0.0.0.0' : '127.0.0.1') . ":$port", ...$args], [1 => ['file', "$dir/server.log", 'a'], 2 => ['file', "$dir/server.log", 'a']], $pipes);
     for ($i = 0; $i < 50 && !($open = @fsockopen('127.0.0.1', $port)); $i++) {
         usleep(100_000);
     }
     return $process;
 }
 
-$servers = [serve($webPort, '-t', '/whmcs')];
+$servers[] = serve($webPort, '-t', '/whmcs');
 if (!$real) {
     $servers[] = serve($fakePort, __DIR__ . '/fake-deplo.php');
 }
@@ -49,8 +60,8 @@ $connection = [
 ];
 
 // Server 9 is another Deplo, which is off.
-$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?, '', ?, ?, ?, ?), (9, 'deplo', '127.0.0.1', '', 'eA==', 'another-deplo', '', '9'), (10, 'cpanel', 'cpanel.example.com', '', 'eA==', 'x', 'on', '')")
-    ->execute([SERVER_ID, $connection['serverhostname'], base64_encode($settings['DEPLO_KEY']), $settings['DEPLO_CALLBACK_SECRET'], $connection['serversecure'] ? 'on' : '', $connection['serverport']]);
+$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?, '', ?, ?, ?, ?), (9, 'deplo', '127.0.0.1', '', 'eA==', 'another-deplo', '', 9), (10, 'cpanel', 'cpanel.example.com', '', 'eA==', 'x', 'on', NULL)")
+    ->execute([SERVER_ID, $connection['serverhostname'], base64_encode($settings['DEPLO_KEY']), $settings['DEPLO_CALLBACK_SECRET'], $connection['serversecure'] ? 'on' : '', $connection['serverport'] ?: null]);
 
 $nextId = $real ? time() : 1000;
 
@@ -64,7 +75,7 @@ function order(array $with = []): array
         'client' => ['firstname' => 'Mario', 'lastname' => 'Rossi', 'email' => "mario.$id@example.com", 'language' => 'italian'],
     ];
     $db->prepare('INSERT INTO tblhosting (id, userid, server, domain) VALUES (?, ?, ?, ?)')->execute([$id, $service['userid'], $with['server'] ?? SERVER_ID, $service['domain']]);
-    $db->prepare('INSERT OR REPLACE INTO stub_clients VALUES (?, ?)')->execute([$service['userid'], json_encode($service['client'])]);
+    $db->prepare('REPLACE INTO stub_clients VALUES (?, ?)')->execute([$service['userid'], json_encode($service['client'])]);
     return $service;
 }
 
@@ -158,11 +169,21 @@ function checkContract(): void
     }
 }
 
-/** @param string $where `any` also runs against a real Deplo, `fake` needs the stand-in, `fault` breaks the contract on purpose */
+/**
+ * @param string $where `any` also runs against a real Deplo, `live` only there, when its callbacks arrive
+ * (CALLBACK_PORT), `fake` needs the stand-in, `fault` breaks the contract on purpose
+ */
 function test(string $name, string $where, callable $body): void
 {
     global $db, $real, $results, $argv, $shown, $settings;
-    if (($real && $where !== 'any') || (isset($argv[1]) && !str_contains($name, $argv[1]))) {
+    static $count = 0;
+    [$part, $parts] = explode('/', getenv('PART') ?: '0/1');
+    $here = match ($where) {
+        'any' => true,
+        'live' => $real && getenv('CALLBACK_PORT'),
+        default => !$real,
+    };
+    if (!$here || !str_contains($name, $argv[1] ?? '') || $count++ % $parts !== (int) $part) {
         return;
     }
     $db->exec('DELETE FROM stub_log');

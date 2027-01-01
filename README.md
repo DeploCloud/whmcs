@@ -8,8 +8,8 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
 
 ## Install
 
-1. Copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
-2. In Deplo, open **Hosting > Integrations** and add a WHMCS billing. Copy the key and the callback
+1. Download the latest release and copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
+2. In Deplo, open **Settings > Hosting > Integrations** and connect a WHMCS billing. Copy the key and the callback
    secret. As callback address, give `https://<your WHMCS>/modules/servers/deplo/callback.php`.
 3. In WHMCS, add a server of type **Deplo Hosting**:
 
@@ -61,7 +61,7 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 - **A client edited in WHMCS** gets the new name and language in Deplo too. A new email arrives only
   until the customer activates the account: after that, Deplo keeps the one it has.
 - **Customers read** English, Italian, Spanish, German, French or Brazilian Portuguese, as set in their
-  WHMCS profile. Any other language gets English.
+  WHMCS profile, or the language of your WHMCS when they never chose one. Any other language gets English.
 - **No password** goes from WHMCS to Deplo or back. The key, login links and activation links never
   reach the module log.
 - **Resend activation link** is a button in the service page too.
@@ -69,13 +69,14 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 
 ## Tests
 
-They need only Docker. A small stand-in for WHMCS calls every function of the module, against a
-stand-in for Deplo, and checks every exchange against the API contract:
+They need only Docker. A small stand-in for WHMCS, on MariaDB with the same database library and Smarty,
+calls every function of the module, against a stand-in for Deplo, and checks every exchange against the
+API contract:
 
 ```sh
-tests/run.sh                                    # everything, about two minutes
+tests/run.sh                                    # everything, under a minute
 tests/run.sh callback                           # only the tests with "callback" in the name
-PHP_IMAGE=php:8.4-cli-alpine tests/run.sh       # another PHP
+PHP=8.3 tests/run.sh                            # another PHP
 ```
 
 Against a real Deplo, change only the address and the key:
@@ -86,7 +87,10 @@ DEPLO_URL=https://panel.example.com DEPLO_KEY=<key> tests/run.sh
 
 This **creates and closes two real services** there, with `example.com` customers. It picks the first
 product on sale; `DEPLO_PRODUCT` and `DEPLO_BIGGER_PRODUCT` choose others. Tests that need Deplo to
-break or to call back run only against the stand-in. Plain `http` works only on `127.0.0.1`.
+break run only against the stand-in. Plain `http` works only on `127.0.0.1`.
+
+To test the callbacks too, add `DEPLO_CALLBACK_SECRET` and `CALLBACK_PORT`: the bench listens there, and
+the callback address of the integration must lead to `/modules/servers/deplo/callback.php` on that port.
 
 `tests/contract.json` is the OpenAPI contract in one file. After a change of the contract:
 
