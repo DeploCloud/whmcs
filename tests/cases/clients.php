@@ -92,6 +92,25 @@ test('a service moved to another client', 'fake', function () {
     same('success', press($service, 'Suspend'), 'the service still listens');
 });
 
+test('a service moved to another client does not open the account of the first', 'fake', function () {
+    $service = active();
+    Shop::editService($service, ['userid' => Shop::client(['firstname' => 'Bruno'])]);
+    same(null, Pages::login($service)[0], 'no login');
+    same([], array_filter(logged('module'), fn (array $call) => $call['action'] === 'ServiceSingleSignOn' && str_contains($call['request'], 'login-link')), 'not even asked');
+    otherwise('E65') && Pages::login($service);
+    otherwise('E64') || same(false, str_contains(page($service), 'dosinglesignon=1'), 'no button');
+    has('another customer', Pages::adminService($service), 'the staff see why');
+});
+
+test('a service moved to another client while Deplo prepares it: the link is not for the new one', 'fake', function () {
+    fake('set', ['sent_by' => 'billing']);
+    $service = preparing();
+    Shop::editService($service, ['userid' => Shop::client(['firstname' => 'Bruno'])]);
+    same(200, happens('service.ready', $service)['status'], 'received');
+    same(['Active', []], [status($service), logged('emails')], 'active, no email');
+    has('another customer', notes()[0], 'the staff know');
+});
+
 test('resend the activation link, sent by Deplo', 'fake', function () {
     $service = active();
     same('success', press($service, 'Resend activation link'), 'result');

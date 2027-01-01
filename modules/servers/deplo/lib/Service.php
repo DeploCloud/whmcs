@@ -48,6 +48,11 @@ final class Service
         return ['product' => self::product($params), 'addons' => (object) self::addons($params)];
     }
 
+    public static function sameCustomer(array $service, array $params): bool
+    {
+        return (string) ($service['customer_id'] ?? '') === (string) $params['userid'];
+    }
+
     public static function state(array $service, array $texts): string
     {
         return $texts[$service['state']] ?? (string) $service['state'];

@@ -230,6 +230,45 @@ test('callback: every order of arrival ends the same', 'fake', function () {
     }
 });
 
+test('callback: the clock of WHMCS is two minutes ahead', 'fake', function () {
+    $service = active();
+    press($service, 'Suspend');
+    press($service, 'Unsuspend');
+    $fromDeplo = fn (string $state, int $seconds) => callback($body = event('service.state_changed', $service, $seconds - 120, ['state' => $state]), signature($body, null, time() - 120))[0];
+    same([200, 'Active'], [$fromDeplo('suspended', -60), status($service)], 'from before');
+    same([200, 'Suspended'], [$fromDeplo('suspended', 2), status($service)], 'staff of Deplo, after the payment');
+});
+
+test('callback: a service waiting to be closed is not opened again', 'fake', function () {
+    $service = active();
+    fake('set', ['moving' => true]);
+    press($service, 'Terminate');
+    Shop::editService($service, ['domainstatus' => 'Cancelled']);
+    $old = event('service.state_changed', $service, 1, ['state' => 'suspended']);
+    same([200, 'Cancelled'], [callback($old)[0], status($service)], 'still cancelled');
+    fake('set', ['moving' => false]);
+    $late = event('service.state_changed', $service, -5, ['state' => 'suspended']);
+    Cron::run();
+    same([200, 'Cancelled', 'closing'], [callback($late)[0], status($service), inDeplo($service)['state']], 'closed');
+});
+
+test('callback: a link the staff replaced is not sent any more', 'fake', function () {
+    fake('set', ['sent_by' => 'billing']);
+    $service = preparing();
+    $event = event('service.ready', $service, -5);
+    WHMCS\Database\Capsule::table('tblhosting')->where('id', $service)->update(['domainstatus' => 'Active']);
+    same('success', press($service, 'Resend activation link'), 'a new link');
+    same(200, callback($event)[0], 'then the old one arrives');
+    same(1, count(logged('emails')), 'only the new one is sent');
+});
+
+test('callback: ready for a service deleted in WHMCS', 'fake', function () {
+    $service = preparing();
+    Shop::delete((int) row($service)['orderid']);
+    same(200, happens('service.ready', $service)['status'], 'received');
+    has('close it in Deplo', notes()[0], 'the staff know');
+});
+
 test('callback: two events of the same second', 'fake', function () {
     $service = active();
     $at = gmdate('Y-m-d\TH:i:', time() + 60);

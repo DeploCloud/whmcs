@@ -139,6 +139,7 @@ test('a creation that fails', 'fake', function () {
     same(200, happens('service.failed', $service)['status'], 'callback');
     same('Pending', status($service), 'not active');
     has('The app did not start.', notes()[0], 'staff can read why');
+    has('The app did not start.', queue($service)['CreateAccount'], 'in the queue too');
     has('The app did not start.', Pages::adminService($service), 'and in the service page');
     same('success', press($service, 'Create'), 'Create tries again');
     same([], queue($service), 'and the queue is empty');
@@ -288,6 +289,57 @@ test('a suspended service of a cancelled order is closed in Deplo too', 'fake', 
     }
 });
 
+test('an active service set back to pending, in an order then cancelled', 'fake', function () {
+    foreach (['Cancelled', 'Fraud'] as $why) {
+        $service = active();
+        $order = (int) row($service)['orderid'];
+        Shop::setBackToPending($order);
+        Shop::close($order, $why);
+        Cron::run();
+        same('closing', inDeplo($service)['state'], $why);
+    }
+});
+
+test('an unpaid order cancelled is asked to Deplo once', 'fake', function () {
+    $order = order();
+    Shop::close($order->id);
+    Cron::run();
+    $calls = count(logged('module'));
+    Cron::run();
+    same([$calls, []], [count(logged('module')), notes()], 'nothing to do, nothing to say');
+});
+
+test('a service that cannot be closed does not stop the others', 'fake', function () {
+    [$lost, $moved, $good] = [active(), active(), active()];
+    fake('set', ['moving' => true]);
+    foreach ([$lost, $moved, $good] as $service) {
+        press($service, 'Terminate');
+        Shop::editService($service, ['domainstatus' => 'Cancelled']);
+    }
+    Shop::editService($lost, ['server' => 0]);
+    Shop::editService($moved, ['server' => 10]);
+    fake('set', ['moving' => false]);
+    $calls = count(logged('module'));
+    Cron::run();
+    same(['active', 'active', 'closing'], array_map(fn (int $id) => inDeplo($id)['state'], [$lost, $moved, $good]), 'the good one is closed');
+    same($calls + 1, count(logged('module')), 'the server of another module is not called');
+    same(2, count(array_filter(notes(), fn (string $note) => str_contains($note, 'by hand'))), 'the staff know of the others');
+    Cron::run();
+    same(3, count(array_filter(notes(), fn (string $note) => str_contains($note, 'Deplo: service'))), 'once');
+});
+
+test('two services paid together, and Deplo ends the second later', 'fake', function () {
+    $service = active();
+    days(20);
+    days(14);
+    answers(refusal(503, 'unavailable', 'deplo', 'Deplo is still working on this service.', ['Retry-After' => '90']));
+    pay($service);
+    has('still working', queue($service)['UnsuspendAccount'], 'not now');
+    same(200, happens('service.state_changed', $service, ['state' => 'active'])['status'], 'then Deplo tells');
+    same('Active', status($service), 'active');
+    otherwise('M28') || same([], queue($service), 'and nothing left to do');
+});
+
 test('an order set back to pending and accepted again', 'fake', function () {
     $order = order(['setup' => 'order']);
     Shop::setBackToPending($order->id);
@@ -312,7 +364,7 @@ test('a deleted order is nothing for the callbacks', 'fake', function () {
     Shop::delete((int) row($service)['orderid']);
     same([200, 'No such service here'], callback($body), 'received');
     Cron::run();
-    same([], notes(), 'nothing to say');
+    same(1, count(notes()), 'the staff know, once');
 });
 
 test('a fixed term ends', 'fake', function () {

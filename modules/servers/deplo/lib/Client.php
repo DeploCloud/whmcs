@@ -8,6 +8,9 @@ final class Client
     private const PATH = '/api/extensions/hosting/hooks/billing/v1';
     private const HINTS = ['billing' => 'Fix it in WHMCS.', 'provider' => 'Fix it in Deplo.', 'deplo' => 'Try again later.'];
 
+    /** Seconds this run of WHMCS has waited for a busy Deplo. */
+    private static int $waited = 0;
+
     private string $base;
     private string $key;
 
@@ -38,14 +41,15 @@ final class Client
     public function call(string $action, string $expected, string $method, string $path, ?array $body = null): array
     {
         $json = $body === null ? '' : json_encode((object) $body, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        // The night job of WHMCS can wait out a full minute, a person cannot.
-        $patience = $this->timeout !== null ? 0 : (PHP_SAPI === 'cli' ? 60 : 10);
+        // The night job of WHMCS can wait a full minute, but not for every service. A person cannot.
+        $patience = fn (): int => $this->timeout !== null ? 0 : (PHP_SAPI === 'cli' ? 60 - self::$waited : 10);
         for ($attempt = 1; ; $attempt++) {
             [$status, $answer, $retryAfter, $failure] = $this->send($method, $path, $json);
             $this->log($action, "$method {$this->base}$path\n$json", $status ? "HTTP $status\n$answer" : $failure, str_ends_with($path, '-link'));
-            if (!in_array($status, [429, 503], true) || $attempt === 3 || $retryAfter < 1 || $retryAfter > $patience) {
+            if (!in_array($status, [429, 503], true) || $attempt === 3 || $retryAfter < 1 || $retryAfter > $patience()) {
                 break;
             }
+            self::$waited += $retryAfter;
             sleep($retryAfter);
         }
         if ($status === 0) {

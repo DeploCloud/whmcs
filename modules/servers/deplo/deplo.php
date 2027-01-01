@@ -168,6 +168,7 @@ function deplo_ResendActivationLink(array $params): string
         if ($link['sent_by'] !== 'billing') {
             return;
         }
+        Callback::linkSent((int) $params['serviceid']);
         try {
             Service::emailActivationLink((int) $params['serviceid'], $link['url'], $params['clientsdetails']['language'] ?? null);
         } catch (DeploError $e) {
@@ -182,7 +183,12 @@ function deplo_ServiceSingleSignOn(array $params): array
     $problem = '';
     $result = Service::command('ServiceSingleSignOn', function () use ($params, &$url, &$problem) {
         try {
-            $url = Service::url((new Client($params))->call('ServiceSingleSignOn', 'url', 'POST', Service::path($params, 'login-link'))['url']);
+            $client = new Client($params);
+            // Deplo opens the account of whoever bought the service, and WHMCS may have moved it since.
+            if (!Service::sameCustomer($client->call('ServiceSingleSignOn', 'state', 'GET', Service::path($params)), $params)) {
+                throw new DeploError('In Deplo this service is of another customer.');
+            }
+            $url = Service::url($client->call('ServiceSingleSignOn', 'url', 'POST', Service::path($params, 'login-link'))['url']);
         } catch (DeploError $e) {
             $problem = $e->reason;
             throw $e;
@@ -208,12 +214,13 @@ function deplo_ClientArea(array $params): array
     ];
     $result = Service::command('ClientArea', function () use ($params, $texts, &$vars) {
         $service = (new Client($params, 5))->call('ClientArea', 'state', 'GET', Service::path($params));
+        $same = Service::sameCustomer($service, $params);
         $vars = [
             'deplo_state' => Service::state($service, $texts),
             'deplo_url' => Service::url($service['url'] ?? ''),
             'deplo_ips' => Service::ips($service),
-            'deplo_can_enter' => in_array($service['state'], ['active', 'suspended'], true),
-            'deplo_message' => $texts['about_' . $service['state']] ?? '',
+            'deplo_can_enter' => $same && in_array($service['state'], ['active', 'suspended'], true),
+            'deplo_message' => $same ? $texts['about_' . $service['state']] ?? '' : $texts['enter_failed'],
         ] + $vars;
     });
     if ($result !== 'success') {
@@ -240,6 +247,9 @@ function deplo_AdminServicesTabFields(array $params): array
         ];
         if (!empty($service['delete_after']) && $service['state'] === 'closing') {
             $fields['Deleted on'] = $text(gmdate('Y-m-d H:i', strtotime($service['delete_after'])) . ' UTC');
+        }
+        if (!Service::sameCustomer($service, $params)) {
+            $fields['Problem'] = $text("In Deplo this service is of another customer, number $service[customer_id]: this client cannot enter.");
         }
         if (!empty($service['error']['message'])) {
             $fields['Problem'] = $text($service['error']['message']);

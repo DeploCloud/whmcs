@@ -78,6 +78,28 @@ test('too many requests: waits as told, then goes on', 'fault', function () {
     same(true, microtime(true) - $from < 2, 'did not wait');
 });
 
+test('the cron does not wait for a busy Deplo more than a minute in all', 'fault', function () {
+    $service = active();
+    $waited = new ReflectionProperty(Deplo\Whmcs\Client::class, 'waited');
+    $waited->setValue(null, 59);
+    answers(refusal(503, 'unavailable', 'deplo', 'Deplo is busy.', ['Retry-After' => '2']));
+    $from = microtime(true);
+    has('Deplo is busy', press($service, 'Suspend'), 'it goes on with the next one');
+    $waited->setValue(null, 0);
+    same(true, microtime(true) - $from < 2, 'without waiting');
+});
+
+test('a module copied by half does not stop the shop', 'fake', function () {
+    $folder = sys_get_temp_dir() . '/half' . bin2hex(random_bytes(4));
+    mkdir("$folder/lib", recursive: true);
+    copy('/whmcs/modules/servers/deplo/hooks.php', "$folder/hooks.php");
+    $run = fn () => shell_exec('php -d display_errors=0 -r ' . escapeshellarg('const WHMCS = true; $hooks = []; function add_hook($name, $order, $do) { $GLOBALS["hooks"][$name] = $do; } function logActivity() { echo "."; }
+        require "' . $folder . '/hooks.php"; foreach ($hooks as $do) { $do(["userid" => 1, "orderid" => 1]); } echo "alive";') . ' 2>/dev/null');
+    same('....alive', $run(), 'without files');
+    file_put_contents("$folder/lib/DeploError.php", '<?php class {');
+    same('....alive', $run(), 'with a broken one');
+});
+
 test('answers that are not the API', 'fault', function () {
     $service = active();
     foreach ([[200, '<html>Welcome</html>'], [200, ''], [202, '{"status":"Accepted"}'], [302, ''], [200, '"text"'], [200, 'null'], [404, '<html>Not found</html>']] as [$status, $body]) {

@@ -8,11 +8,12 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
 
 ## Install
 
-1. Download the latest release and copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
+1. In Deplo, open **Hosting > Products** and make at least one product: WHMCS reads the list from there.
+2. Download the latest release and copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
    Copy it: with a symbolic link the callbacks cannot find WHMCS.
-2. In Deplo, open **Settings > Hosting > Integrations** and connect a WHMCS billing. Copy the key and the callback
+3. In Deplo, open **Hosting > Integrations** and connect a WHMCS billing. Copy the key and the callback
    secret. As callback address, give `https://<your WHMCS>/modules/servers/deplo/callback.php`.
-3. In WHMCS, add a server of type **Deplo Hosting**:
+4. In WHMCS, add a server of type **Deplo Hosting**:
 
    | Field | Value |
    | --- | --- |
@@ -22,10 +23,10 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
    | Secure | Ticked: the module refuses to send the key without SSL |
 
    Press **Test Connection**, then put the server in a server group.
-4. Create a product of type **Other**, choose the module **Deplo Hosting** and the server group, then pick the
+5. Create a product of type **Other**, choose the module **Deplo Hosting** and the server group, then pick the
    **Deplo product** from the menu.
    For a Managed product, untick **Require Domain**: Deplo refuses an order with a domain.
-5. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
+6. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
    ready. If in Deplo you chose "the billing sends it", the module sends the link through WHMCS.
 
 After an update that adds `hooks.php`, open the Module Settings of one Deplo product and press **Save
@@ -33,6 +34,9 @@ Changes**: WHMCS looks for new hook files only then.
 
 **Test Connection** also adds the table `mod_deplo_events`: the database user of WHMCS needs the `CREATE`
 permission that first time. Then test the connection from Deplo too: it proves that the callbacks arrive.
+If it answers "Wrong signature", check the secret and the clocks: they can differ by 5 minutes at most.
+
+For a trial order use an email that is not already a user of your Deplo, your own included: Deplo refuses it.
 
 ## Extras
 
@@ -57,15 +61,19 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
   leaves the **Module Queue**.
 - **Every command can be repeated** without damage. **Create** on an order that failed starts it again.
 - **Cancel the closure** is a button in the service page: until Deplo deletes a closed service, it
-  brings it back, suspended. **Unsuspend** then starts it.
+  brings it back, suspended. **Unsuspend** then starts it. First remove the cancellation request of the
+  client, and move the due date if it is past: the daily cron of WHMCS would close the service again.
 - **What staff do in Deplo shows in WHMCS**: a service suspended, started again or closed there changes
   its status here. WHMCS does not repeat the command to Deplo.
 - **A client edited in WHMCS** gets the new name and language in Deplo too. A new email arrives only
   until the customer activates the account: after that, Deplo keeps the one it has.
 - **An order cancelled while Deplo is preparing it** is closed in Deplo by the cron of WHMCS, as soon as it
-  is ready. The same for a service cancelled while Deplo could not close it, and for a suspended one in an order you cancel.
+  is ready. The same for a service cancelled while Deplo could not close it, and for a suspended one in an
+  order you cancel.
 - **Terminate a service before you delete it**, or its client, in WHMCS: deleting does not reach any module,
-  and the service goes on in Deplo. To give a service to another client, move it in Deplo too.
+  and the service goes on in Deplo.
+- **Transfer Ownership** moves a service only in WHMCS: in Deplo it stays with the customer who bought it, and
+  the new client cannot enter. Make a new order for them instead.
 - **One service for each order line.** To sell quantities choose "Multiple Services". With "Scaling Service"
   the module refuses an order above 1, so that nobody pays for services that do not exist.
 - **Customers read** English, Italian, Spanish, German, French or Brazilian Portuguese, as
