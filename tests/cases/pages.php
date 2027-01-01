@@ -53,7 +53,8 @@ test('the page in every theme, state and language', 'fake', function () {
                 $html = page($service, $theme);
                 $texts = Deplo\Whmcs\Texts::ALL[$code];
                 $state = ['preparing' => 'provisioning', 'closed' => 'closing'][$name] ?? $name;
-                same(asked($service), str_contains($html, htmlspecialchars($texts[$state], ENT_QUOTES)), "$theme, $language, $name");
+                same(asked($service), str_contains($html, 'module-client-area'), "$theme, $language, $name");
+                asked($service) && has(htmlspecialchars($texts[$state], ENT_QUOTES), $html, "$theme, $language, $name");
                 has('Shop n8n-small', $html, "$theme draws the rest of the page");
             }
         }

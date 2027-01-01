@@ -103,7 +103,12 @@ test('accepting an order Deplo needs time for', 'fake', function () {
 });
 
 test('still preparing: the callback activates the service later', 'fake', function () {
-    $service = preparing(['options' => ['deplo_dedicated_ips' => 1], 'client' => ['language' => 'english']]);
+    fake('set', ['ready_after' => 600, 'slow_reads' => 1]);
+    $order = order(['options' => ['deplo_dedicated_ips' => 1], 'client' => ['language' => 'english']]);
+    Shop::pay($order->invoice);
+    $service = $order->service;
+    same('Pending', status($service), 'not active yet');
+    has('preparing', queue($service)['CreateAccount'], 'what the staff read');
     $read = Pages::login($service)[1];
     has(otherwise('E65') ? 'must be active' : 'being prepared', $read, 'the customer knows');
     same(200, happens('service.ready', $service)['status'], 'callback');
@@ -214,7 +219,7 @@ test('an unpaid order that Deplo never had', 'fake', function () {
 });
 
 test('an unpaid order that Deplo is still preparing', 'fake', function () {
-    fake('set', ['ready_after' => 600, 'slow_reads' => 1]);
+    fake('set', ['ready_after' => 600, 'lost_answers' => 1]);
     $service = order(['setup' => 'order'])->service;
     days(4);
     has('still preparing', queue($service)['SuspendAccount'], 'not yet');
@@ -315,4 +320,40 @@ test('a daily run where one Deplo is off still does the rest', 'fake', function 
     days(14);
     same(['Active', 'Suspended'], [status($off), status($on)], 'the second one is suspended');
     has('Deplo does not answer', queue($off)['SuspendAccount'], 'the first one waits for the staff');
+});
+
+test('staff start an overdue service by hand, and the next day it stops again', 'fake', function () {
+    $service = active();
+    days(20);
+    days(14);
+    same('success', press($service, 'Unsuspend'), 'started');
+    same(['Active', 'active'], [status($service), inDeplo($service)['state']], 'for today');
+    days(1);
+    same(['Suspended', 'suspended'], [status($service), inDeplo($service)['state']], 'still overdue');
+});
+
+test('a service suspended for another reason is not started by a payment', 'fake', function () {
+    $service = active();
+    days(20);
+    Module::command($service, 'SuspendAccount', ['suspendreason' => 'Spam']);
+    pay($service);
+    same(['Suspended', 'suspended'], [status($service), inDeplo($service)['state']], 'as staff left it');
+});
+
+test('pressing a button twice by mistake, at every step', 'fake', function () {
+    $service = active();
+    foreach (['Create' => 'Active', 'Suspend' => 'Suspended', 'Unsuspend' => 'Active', 'Terminate' => 'Terminated'] as $button => $status) {
+        same(['success', 'success', $status, []], [press($service, $button), press($service, $button), status($service), queue($service)], $button);
+    }
+    has('closed', press($service, 'Suspend'), 'too late to suspend');
+    has('closed', press($service, 'Unsuspend'), 'or to start');
+    same('Terminated', status($service), 'still closed');
+});
+
+test('a closed service is gone for good once Deplo deletes it', 'fake', function () {
+    $service = active();
+    press($service, 'Terminate');
+    happens('service.deleted', $service);
+    otherwise('M39') || has('closed', press($service, 'Cancel the closure'), 'nothing to bring back');
+    same('Terminated', status($service), 'closed');
 });

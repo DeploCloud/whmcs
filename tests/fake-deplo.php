@@ -2,6 +2,7 @@
 // A stand-in for the provisioning API v1 of Deplo, for `php -S`. It follows tests/contract.json.
 // `/__fake/...` is the bench's own remote control and does not exist in Deplo.
 
+const AS_DEPLO = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
 const BASE = '/api/extensions/hosting/hooks/billing/v1';
 
 final class Refusal extends Exception
@@ -21,8 +22,8 @@ if (str_starts_with($path, '/__fake/')) {
     $input = json_decode($raw, true) ?? [];
     flock($lock, LOCK_EX);
     if ($path === '/__fake/reset') {
-        // slow_reads: how many times reading a service in preparation fails. tell_first: the callback leaves before the billing reads "active".
-        save(['services' => [], 'customers' => [], 'answers' => [], 'ready_after' => 0, 'sent_by' => 'deplo', 'slow_reads' => 0, 'tell_first' => false, 'moving' => false]);
+        // lost_answers: how many orders Deplo takes without managing to say it. slow_reads: how many times reading a service in preparation fails. tell_first: the callback leaves before the billing reads "active".
+        save(['services' => [], 'customers' => [], 'answers' => [], 'ready_after' => 0, 'sent_by' => 'deplo', 'lost_answers' => 0, 'slow_reads' => 0, 'tell_first' => false, 'moving' => false]);
         answer(200, []);
     } elseif ($path === '/__fake/set') {
         save(array_merge(load(), $input));
@@ -76,7 +77,7 @@ function answer(int $status, array $body): void
 {
     http_response_code($status);
     header('Content-Type: application/json');
-    echo json_encode($body);
+    echo json_encode($body, AS_DEPLO);
 }
 
 function products(): array
@@ -168,7 +169,12 @@ function create(array $input): array
         'ready_at' => null, 'suspended_at' => null, 'delete_after' => null, 'deleted_at' => null,
         'same' => $same, 'ready_on' => microtime(true) + ($app ? $state['ready_after'] : 0),
     ];
+    $lost = $state['lost_answers'] > 0;
+    $state['lost_answers'] -= (int) $lost;
     save($state);
+    if ($lost) {
+        throw new Refusal(503, 'unavailable', 'deplo', 'Deplo could not answer.');
+    }
     $view = view(find($input['order_id']));
     return [$view['state'] === 'provisioning' ? 202 : 200, $view];
 }
@@ -376,7 +382,7 @@ function sendEvent(array $input): array
 
 function deliver(array $event, bool $onlyBuild): array
 {
-    $body = json_encode($event);
+    $body = json_encode($event, AS_DEPLO);
     if ($onlyBuild) {
         return ['body' => $body];
     }

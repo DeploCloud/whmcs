@@ -48,15 +48,15 @@ function active(array $with = []): int
     return $order->service;
 }
 
-/** An order that is paid, and that Deplo is still preparing. */
+/** An order that is paid, and that Deplo is still preparing. Its answer got lost, which spares the wait of Create. */
 function preparing(array $with = []): int
 {
-    fake('set', ['ready_after' => 600, 'slow_reads' => 1]);
+    fake('set', ['ready_after' => 600, 'lost_answers' => 1]);
     $order = order($with);
     Shop::pay($order->invoice);
     fake('set', ['ready_after' => 0]);
     same('Pending', status($order->service), 'not active yet');
-    has('preparing', queue($order->service)['CreateAccount'] ?? '', 'what the staff read');
+    has('could not answer', queue($order->service)['CreateAccount'] ?? '', 'what the staff read');
     return $order->service;
 }
 

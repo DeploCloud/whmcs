@@ -273,3 +273,14 @@ test('callback: the database of WHMCS has a problem', 'fake', function () {
     same(200, callback($body)[0], 'the next attempt');
     same('Active', status($service), 'active');
 });
+
+test('a name with an emoji in Deplo', 'fake', function () {
+    $service = active();
+    fake('set', ['services' => [$service => ['team' => '🚀 Società'] + inDeplo($service)]]);
+    same('success', press($service, 'Suspend'), 'command');
+    has('🚀 Società', Pages::adminService($service), 'staff page');
+    $log = array_column(logged('module'), 'response');
+    same('}', substr(end($log), -1), 'the log is whole, not cut at the emoji');
+    same([200, 'Done'], callback(event('service.state_changed', $service, 5, ['state' => 'closing'])), 'callback');
+    same('Terminated', status($service), 'closed');
+});
