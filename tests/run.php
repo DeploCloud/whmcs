@@ -1,51 +1,51 @@
 <?php
-// Calls every function of the module the way WHMCS does, and checks each exchange against the contract.
+// Runs the tests of cases/ on the simulated WHMCS of whmcs/, and checks each exchange with Deplo against the contract.
+// A test that meets a fact nobody is sure about (ASSUMED in the spec) runs again with that fact the other way.
 
 require __DIR__ . '/Schema.php';
+require __DIR__ . '/helpers.php';
 
 const SERVER_ID = 3;
-const FROM_WHMCS = ['CreateAccount' => 'Active', 'SuspendAccount' => 'Suspended', 'UnsuspendAccount' => 'Active', 'TerminateAccount' => 'Terminated'];
+const BENCH = '/tmp/bench';
 
 $real = getenv('DEPLO_URL') ?: null;
-$dir = sys_get_temp_dir() . '/bench';
-mkdir($dir);
+mkdir(BENCH);
 $webPort = (int) getenv('CALLBACK_PORT') ?: random_int(20000, 39999);
 $fakePort = $webPort + 1;
-$settings = [
-    'WHMCS_DB' => '/tmp/db.sock', 'WHMCS_LANGUAGE_FILE' => "$dir/language", 'WHMCS_URL' => 'https://billing.example.com/', 'WHMCS_MAIL_BROKEN_FLAG' => "$dir/mail-broken",
-    'WHMCS_API_BROKEN_FLAG' => "$dir/api-broken",
-    'FAKE_STATE' => "$dir/fake.json", 'CALLBACK_URL' => "http://127.0.0.1:$webPort/modules/servers/deplo/callback.php",
-    'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)), 'DEPLO_CALLBACK_SECRET' => getenv('DEPLO_CALLBACK_SECRET') ?: 'cbs-bench_' . bin2hex(random_bytes(16)) . 'Z',
-    'PHP_CLI_SERVER_WORKERS' => '4',
-];
-touch($settings['WHMCS_API_BROKEN_FLAG'] . '.off');
-foreach ($settings as $name => $value) {
+foreach ([
+    'BENCH_DIR' => BENCH, 'WHMCS_DB' => '/tmp/db.sock', 'FAKE_STATE' => BENCH . '/fake.json', 'PHP_CLI_SERVER_WORKERS' => '4',
+    'CALLBACK_URL' => "http://127.0.0.1:$webPort/modules/servers/deplo/callback.php",
+    'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)),
+    'DEPLO_CALLBACK_SECRET' => getenv('DEPLO_CALLBACK_SECRET') ?: 'cbs-bench_' . bin2hex(random_bytes(16)) . 'Z',
+] as $name => $value) {
     putenv("$name=$value");
 }
 
-$servers = [proc_open(['mariadbd', '--user=mysql', '--skip-networking', '--socket=' . $settings['WHMCS_DB'], '--innodb-buffer-pool-size=32M'],
-    [1 => ['file', "$dir/database.log", 'a'], 2 => ['file', "$dir/database.log", 'a']], $pipes)];
+// E21: the clock of MySQL is in another time zone than the one of PHP.
+$servers = [proc_open(['mariadbd', '--user=mysql', '--skip-networking', '--socket=' . getenv('WHMCS_DB'), '--innodb-buffer-pool-size=32M', '--innodb-flush-log-at-trx-commit=0',
+    '--sql-mode=', '--default-time-zone=+05:30'], [1 => ['file', BENCH . '/database.log', 'a'], 2 => ['file', BENCH . '/database.log', 'a']], $pipes)];
 for ($i = 0; !isset($db); $i++) {
     try {
-        $db = new PDO("mysql:unix_socket={$settings['WHMCS_DB']}", 'root', '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+        $db = new PDO('mysql:unix_socket=' . getenv('WHMCS_DB'), 'root', '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
     } catch (PDOException $e) {
         $i < 200 ? usleep(100_000) : throw $e;
     }
 }
-$db->exec('CREATE DATABASE whmcs CHARACTER SET utf8');
+$db->exec('CREATE DATABASE whmcs CHARACTER SET utf8 COLLATE utf8_unicode_ci');
 $db->exec('USE whmcs');
-$db->exec('CREATE TABLE tblservers (id INT PRIMARY KEY, type TEXT, hostname TEXT, ipaddress TEXT, password TEXT, accesshash TEXT, secure TEXT, port INT NULL)');
-$db->exec('CREATE TABLE stub_clients (id INT PRIMARY KEY, data TEXT)');
-$db->exec("CREATE TABLE tblhosting (id INT PRIMARY KEY, userid INT NOT NULL, server INT NOT NULL, domain TEXT NOT NULL,
-    domainstatus ENUM('Pending','Active','Suspended','Terminated','Cancelled','Fraud','Completed') NOT NULL DEFAULT 'Pending',
-    dedicatedip TEXT NOT NULL DEFAULT '', diskusage INT NOT NULL DEFAULT 0, disklimit INT NOT NULL DEFAULT 0, bwusage INT NOT NULL DEFAULT 0,
-    bwlimit INT NOT NULL DEFAULT 0, lastupdate DATETIME NULL)");
-$db->exec('CREATE TABLE stub_log (id INT AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(20), data MEDIUMTEXT)');
+$db->exec(file_get_contents(__DIR__ . '/whmcs/schema.sql'));
+$tables = $db->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+// A real Deplo remembers the numbers of every run before this one.
+$firstId = $real ? time() : 1000;
+$db->exec("ALTER TABLE tblhosting AUTO_INCREMENT = $firstId");
+$db->exec('ALTER TABLE tblclients AUTO_INCREMENT = ' . ($firstId + 500_000));
+
 function serve(int $port, string ...$args): mixed
 {
-    global $dir;
-    $process = proc_open([PHP_BINARY, '-S', (getenv('CALLBACK_PORT') ? '0.0.0.0' : '127.0.0.1') . ":$port", ...$args], [1 => ['file', "$dir/server.log", 'a'], 2 => ['file', "$dir/server.log", 'a']], $pipes);
-    for ($i = 0; $i < 50 && !($open = @fsockopen('127.0.0.1', $port)); $i++) {
+    $log = ['file', BENCH . '/server.log', 'a'];
+    $address = (getenv('CALLBACK_PORT') ? '0.0.0.0' : '127.0.0.1') . ":$port";
+    $process = proc_open([PHP_BINARY, '-d', 'display_errors=0', '-d', 'log_errors=1', '-S', $address, ...$args], [1 => $log, 2 => $log], $pipes);
+    for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
         usleep(100_000);
     }
     return $process;
@@ -56,122 +56,26 @@ if (!$real) {
     $servers[] = serve($fakePort, __DIR__ . '/fake-deplo.php');
 }
 $url = parse_url($real ?? "http://127.0.0.1:$fakePort");
-$connection = [
-    'serverid' => SERVER_ID, 'serverip' => '', 'serverhostname' => $url['host'], 'serverusername' => '', 'serverpassword' => $settings['DEPLO_KEY'],
-    'serveraccesshash' => $settings['DEPLO_CALLBACK_SECRET'], 'serversecure' => $url['scheme'] === 'https', 'serverport' => (string) ($url['port'] ?? ''),
-];
 
-// Server 9 is another Deplo, which is off.
-$db->prepare("INSERT INTO tblservers VALUES (?, 'deplo', ?, '', ?, ?, ?, ?), (9, 'deplo', '127.0.0.1', '', 'eA==', 'another-deplo-of-the-same-whmcs-43-letters_', '', 9), (10, 'cpanel', 'cpanel.example.com', '', 'eA==', 'x', 'on', NULL)")
-    ->execute([SERVER_ID, $connection['serverhostname'], base64_encode($settings['DEPLO_KEY']), $settings['DEPLO_CALLBACK_SECRET'], $connection['serversecure'] ? 'on' : '', $connection['serverport'] ?: null]);
-
-$nextId = $real ? time() : 1000;
-
-/** A row of tblhosting plus what WHMCS knows about its client and product. */
-function order(array $with = []): array
+/** An empty shop: server 9 is another Deplo, which is off. */
+function newShop(): void
 {
-    global $db, $nextId, $products;
-    $id = ++$nextId;
-    $service = $with + [
-        'id' => $id, 'userid' => $id + 500_000, 'domain' => '', 'product' => $products['small'], 'options' => [],
-        'client' => ['firstname' => 'Mario', 'lastname' => 'Rossi', 'email' => "mario.$id@example.com", 'language' => 'italian'],
-    ];
-    $db->prepare('INSERT INTO tblhosting (id, userid, server, domain) VALUES (?, ?, ?, ?)')->execute([$id, $service['userid'], $with['server'] ?? SERVER_ID, $service['domain']]);
-    $db->prepare('REPLACE INTO stub_clients VALUES (?, ?)')->execute([$service['userid'], json_encode($service['client'])]);
-    return $service;
-}
-
-/** Someone saves the client in WHMCS. */
-function clientEdit(array $service, array $change): void
-{
-    $new = $change + $service['client'];
-    foreach ($GLOBALS['stub_hooks']['ClientEdit'] ?? throw new Exception('no ClientEdit hook') as $hook) {
-        $hook(['userid' => $service['userid'], 'olddata' => $service['client']] + $new);
+    global $db, $tables, $url;
+    $db->exec('DROP TABLE IF EXISTS mod_deplo_events');
+    foreach ($tables as $table) {
+        $db->exec("DELETE FROM $table");
     }
-}
-
-/** Staff, or WHMCS itself, change the status without asking the module. */
-function setStatus(array $service, string $status): void
-{
-    global $db;
-    $db->prepare('UPDATE tblhosting SET domainstatus = ? WHERE id = ?')->execute([$status, $service['id']]);
-}
-
-/** The cron of WHMCS, which runs every five minutes. */
-function cron(): void
-{
-    foreach ($GLOBALS['stub_hooks']['AfterCronJob'] ?? throw new Exception('no AfterCronJob hook') as $hook) {
-        $hook([]);
+    databaseMode();
+    foreach (['Version' => getenv('WHMCS_VERSION'), 'SystemURL' => 'https://billing.example.com/', 'Language' => 'english', 'ModuleLog' => 'on', 'AutoSuspension' => 'on', 'AutoUnsuspend' => 'on',
+        'AutoTermination' => 'on', 'AutoCancellationRequests' => 'on', 'MaintenanceMode' => ''] as $name => $value) {
+        set($name, $value);
     }
-}
-
-function whmcs(string $function, ?array $service = null, array $override = []): mixed
-{
-    global $connection, $db;
-    $params = $connection + ($service === null ? [] : [
-        'serviceid' => $service['id'], 'userid' => $service['userid'], 'pid' => 1, 'domain' => $service['domain'],
-        'username' => 'mariorossi', 'password' => 'whmcs-made-this-password', 'producttype' => 'other', 'moduletype' => 'deplo',
-        'configoption1' => $service['product'], 'configoptions' => $service['options'], 'customfields' => [], 'clientsdetails' => $service['client'],
-    ]);
-    $result = ('deplo_' . $function)($override + $params);
-    if ($result === 'success' && isset(FROM_WHMCS[$function])) {
-        $db->prepare('UPDATE tblhosting SET domainstatus = ? WHERE id = ?')->execute([FROM_WHMCS[$function], $service['id']]);
-    }
-    $GLOBALS['shown'][] = json_encode($result);
-    return $result;
-}
-
-function row(array $service): array
-{
-    global $db;
-    return $db->query('SELECT * FROM tblhosting WHERE id = ' . $service['id'])->fetch();
-}
-
-function logged(string $kind): array
-{
-    global $db;
-    return array_map(fn ($r) => json_decode($r['data'], true), $db->query("SELECT data FROM stub_log WHERE kind = '$kind' ORDER BY id")->fetchAll());
-}
-
-function fake(string $command, array $input = []): array
-{
-    global $fakePort;
-    $http = curl_init("http://127.0.0.1:$fakePort/__fake/$command");
-    curl_setopt_array($http, [CURLOPT_POSTFIELDS => json_encode((object) $input), CURLOPT_RETURNTRANSFER => true]);
-    return json_decode(curl_exec($http), true);
-}
-
-/** Deplo makes something happen and calls the module back; the body also has to follow the contract. */
-function happens(string $type, array $service, array $with = []): array
-{
-    global $contract;
-    $result = fake('event', ['type' => $type, 'order_id' => (string) $service['id']] + $with);
-    same([], $contract->event($result['body']), "the $type event follows the contract");
-    return $result;
-}
-
-function callback(string $body, ?string $signature = null, ?int $at = null, ?string $secret = null): array
-{
-    $at ??= time();
-    $signature ??= "t=$at,v1=" . hash_hmac('sha256', "$at.$body", $secret ?? getenv('DEPLO_CALLBACK_SECRET'));
-    $http = curl_init(getenv('CALLBACK_URL'));
-    curl_setopt_array($http, [CURLOPT_POSTFIELDS => $body, CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => $signature === '' ? [] : ["X-Deplo-Signature: $signature"]]);
-    $text = curl_exec($http);
-    return [curl_getinfo($http, CURLINFO_RESPONSE_CODE), $text];
-}
-
-function same(mixed $expected, mixed $actual, string $what): void
-{
-    if ($expected !== $actual) {
-        throw new Exception("$what\n      expected " . json_encode($expected, JSON_UNESCAPED_SLASHES) . "\n      got      " . json_encode($actual, JSON_UNESCAPED_SLASHES));
-    }
-}
-
-function has(string $part, mixed $text, string $what): void
-{
-    if (!is_string($text) || !str_contains($text, $part)) {
-        throw new Exception("$what\n      expected to find \"$part\"\n      in " . json_encode($text, JSON_UNESCAPED_SLASHES));
-    }
+    $server = $db->prepare("INSERT INTO tblservers (id, name, type, hostname, password, accesshash, secure, port) VALUES (?, 'Example', ?, ?, ?, ?, ?, ?)");
+    $server->execute([SERVER_ID, 'deplo', $url['host'], encrypt(getenv('DEPLO_KEY')), Module::savedAccessHash(getenv('DEPLO_CALLBACK_SECRET')), $url['scheme'] === 'https' ? 'on' : '', $url['port'] ?? null]);
+    $server->execute([9, 'deplo', '127.0.0.1', encrypt('dpk_other'), Module::savedAccessHash('another-deplo-of-the-same-whmcs-43-letters_'), '', 9]);
+    $server->execute([10, 'cpanel', 'cpanel.example.com', encrypt('x'), 'x', 'on', null]);
+    $db->exec("INSERT INTO tblservergroups (id, name) VALUES (1, 'Deplo')");
+    $db->exec('INSERT INTO tblservergroupsrel (groupid, serverid) VALUES (1, ' . SERVER_ID . ')');
 }
 
 /** Every exchange in the module log, as WHMCS would show it, against the contract. */
@@ -179,20 +83,57 @@ function checkContract(): void
 {
     global $contract;
     foreach (logged('module') as $entry) {
-        if (!preg_match('~^(\S+) \S+?/hooks/billing/v1(\S*)\n?(.*)$~s', $entry['requestString'], $request) || !preg_match('~^HTTP (\d+)\n(.*)$~s', $entry['responseData'], $response)) {
+        if (!preg_match('~^(\S+) \S+?/hooks/billing/v1(\S*)\n?(.*)$~s', $entry['request'], $request) || !preg_match('~^HTTP (\d+)\n(.*)$~s', $entry['response'], $response)) {
             continue;
         }
         same([], $contract->exchange($request[1], $request[2], $request[3], (int) $response[1], $response[2]), "{$entry['action']} follows the contract");
     }
 }
 
+function checkSecrets(): void
+{
+    global $db, $shown;
+    $everything = implode($shown);
+    foreach (['tblmodulelog', 'tblactivitylog', 'tblemails', 'tblmodulequeue'] as $table) {
+        $everything .= json_encode($db->query("SELECT * FROM $table")->fetchAll(), JSON_UNESCAPED_SLASHES);
+    }
+    $passwords = array_filter(array_map('decrypt', $db->query('SELECT password FROM tblhosting')->fetchAll(PDO::FETCH_COLUMN)));
+    foreach ([getenv('DEPLO_KEY'), getenv('DEPLO_CALLBACK_SECRET'), ...$passwords] as $secret) {
+        same(false, str_contains($everything, $secret), 'no key, secret or password in logs, emails and messages');
+    }
+}
+
+/** @return ?string why it failed; $met gets the unsure facts it met */
+function attempt(callable $body, string $where, string $other, ?array &$met): ?string
+{
+    global $real, $shown;
+    $hooks = $GLOBALS['hooks'] ?? [];
+    $_SESSION = [];
+    $shown = [];
+    file_put_contents(BENCH . '/met', '');
+    file_put_contents(BENCH . '/other', $other);
+    try {
+        newShop();
+        $real || fake('reset');
+        $body();
+        $where === 'fault' || checkContract();
+        checkSecrets();
+    } catch (Throwable $e) {
+        return $e->getMessage() . ($e instanceof Failed ? '' : ' at ' . get_class($e) . " {$e->getFile()}:{$e->getLine()}");
+    } finally {
+        $GLOBALS['hooks'] = $hooks;
+        $met = array_unique(array_filter(explode("\n", file_get_contents(BENCH . '/met'))));
+    }
+    return null;
+}
+
 /**
  * @param string $where `any` also runs against a real Deplo, `live` only there, when its callbacks arrive
- * (CALLBACK_PORT), `fake` needs the stand-in, `fault` breaks the contract on purpose
+ * (CALLBACK_PORT), `fake` needs the stand-in, `fault` breaks the contract on purpose and tests Deplo, not WHMCS
  */
 function test(string $name, string $where, callable $body): void
 {
-    global $db, $real, $results, $argv, $shown, $settings;
+    global $real, $results, $runs, $argv;
     static $count = 0;
     [$part, $parts] = explode('/', getenv('PART') ?: '0/1');
     $here = match ($where) {
@@ -203,49 +144,49 @@ function test(string $name, string $where, callable $body): void
     if (!$here || !str_contains($name, $argv[1] ?? '') || $count++ % $parts !== (int) $part) {
         return;
     }
-    $db->exec('DELETE FROM stub_log');
-    $shown = [];
     $started = microtime(true);
-    try {
-        $real || fake('reset');
-        $body();
-        if ($where !== 'fault') {
-            checkContract();
+    $failures = array_filter(['' => attempt($body, $where, '', $met)]);
+    $runs++;
+    if (!$failures && !$real && $where !== 'fault') {
+        foreach ($met as $fact) {
+            $failures["with $fact the other way: "] = attempt($body, $where, $fact, $ignored);
+            $runs++;
         }
-        $everything = json_encode($db->query('SELECT data FROM stub_log')->fetchAll()) . implode($shown);
-        $everything = preg_replace('~\\\\*"replaceVars\\\\*":\[.*?\]~', '', $everything);
-        foreach ([$settings['DEPLO_KEY'], $settings['DEPLO_CALLBACK_SECRET'], 'whmcs-made-this-password'] as $secret) {
-            same(false, str_contains($everything, $secret), 'no key, secret or password in logs and messages');
-        }
-        $results[$name] = true;
-        printf("  ok    %s (%.1fs)\n", $name, microtime(true) - $started);
-    } catch (Throwable $e) {
-        $results[$name] = false;
-        printf("  FAIL  %s\n      %s\n", $name, $e->getMessage() . ($e instanceof Exception ? '' : " at {$e->getFile()}:{$e->getLine()}"));
+    }
+    $failures = array_filter($failures);
+    $results[$name] = !$failures;
+    printf("  %s  %s (%.1fs)\n", $failures ? 'FAIL' : 'ok  ', $name, microtime(true) - $started);
+    foreach ($failures as $way => $why) {
+        echo "      $way$why\n";
     }
 }
 
 $contract = new Schema(__DIR__ . '/contract.json');
 $results = [];
+$runs = 0;
 $products = ['small' => getenv('DEPLO_PRODUCT') ?: 'n8n-small', 'large' => getenv('DEPLO_BIGGER_PRODUCT') ?: 'n8n-large'];
 
+file_put_contents(BENCH . '/other', '');
 require '/whmcs/init.php';
-if (is_file('/whmcs/modules/servers/deplo/deplo.php')) {
-    require '/whmcs/modules/servers/deplo/deplo.php';
-    @include '/whmcs/modules/servers/deplo/hooks.php';
+newShop();
+if ($real && !getenv('DEPLO_PRODUCT')) {
+    $products = array_fill_keys(['small', 'large'], (string) array_key_first(Pages::moduleSettings(Shop::product(''))));
 }
-if ($real && !getenv('DEPLO_PRODUCT') && function_exists('deplo_ProductLoader')) {
-    $products = array_fill_keys(['small', 'large'], (string) array_key_first(deplo_ProductLoader($connection)));
+Shop::product('');
+loadHooks();
+Module::load('deplo');
+echo 'WHMCS ', getenv('WHMCS_VERSION'), ', ', $real ? "against $real\n" : "against the stand-in\n";
+foreach (glob(__DIR__ . '/cases/*.php') as $cases) {
+    require $cases;
 }
-echo $real ? "Against $real\n" : "Against the stand-in\n";
-require __DIR__ . '/cases.php';
 
 foreach ($servers as $server) {
     proc_terminate($server);
 }
 $failed = count(array_filter($results, fn ($ok) => !$ok));
-printf("\n%d passed, %d failed (PHP %s)\n", count($results) - $failed, $failed, PHP_VERSION);
-if ($failed && is_file("$dir/server.log")) {
-    echo implode("\n", preg_grep('~(Warning|Fatal|Notice|Deprecated|Uncaught)~', file("$dir/server.log", FILE_IGNORE_NEW_LINES))), "\n";
+printf("\n%d passed, %d failed, in %d runs (WHMCS %s, PHP %s)\n", count($results) - $failed, $failed, $runs, getenv('WHMCS_VERSION'), PHP_VERSION);
+if ($failed) {
+    $problems = preg_grep('~ in /libraries/~', preg_grep('~(Warning|Fatal|Notice|Deprecated|Uncaught)~', file(BENCH . '/server.log', FILE_IGNORE_NEW_LINES)), PREG_GREP_INVERT);
+    echo implode("\n", array_unique(preg_replace('~^\[.*?\] ~', '', $problems))), "\n";
 }
 exit($failed || !$results ? 1 : 0);

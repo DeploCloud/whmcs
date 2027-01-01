@@ -1,99 +1,149 @@
 <?php
-// A stand-in for WHMCS: only the functions the module uses, with the names, parameters and results of
-// developers.whmcs.com. The database library and Smarty are the real ones.
+// The init.php of the simulated WHMCS: every page, the cron and our callback.php start from here.
+// What it does comes from spec/*.md; a number such as M18 or L91 names the fact there.
 
-// Old libraries on a new PHP complain: only what the module does counts.
+const SIMULATOR = '/tests/whmcs';
+
+date_default_timezone_set('America/New_York'); // E20: not the clock of MySQL
+// E28: WHMCS hides the warnings of a module, the simulator does not.
 set_error_handler(function (int $level, string $message, string $file, int $line): bool {
-    return str_starts_with($file, '/libraries/') ?: throw new ErrorException($message, 0, $level, $file, $line);
+    return preg_match('~^/(libraries|tmp/bench/theme)/~', $file) ? true : throw new ErrorException($message, 0, $level, $file, $line);
 });
 require_once '/libraries/vendor/autoload.php';
-class_alias(Illuminate\Database\Capsule\Manager::class, 'WHMCS\Database\Capsule');
-$capsule = new WHMCS\Database\Capsule();
+require_once SIMULATOR . '/classes.php';
+spl_autoload_register(fn (string $class) => is_file($file = SIMULATOR . "/$class.php") && require $file);
+
+use WHMCS\Database\Capsule;
+
+$capsule = new Capsule();
 $capsule->addConnection([
     'driver' => 'mysql', 'unix_socket' => getenv('WHMCS_DB'), 'host' => 'localhost', 'database' => 'whmcs', 'username' => 'root', 'password' => '',
-    'charset' => 'utf8', 'collation' => 'utf8_unicode_ci', 'strict' => true,
+    'charset' => 'utf8', 'collation' => 'utf8_unicode_ci', 'prefix' => '',
 ]);
 $capsule->setAsGlobal();
-require_once __DIR__ . '/Queue.php';
+$capsule->bootEloquent();
 
 define('WHMCS', true);
 
-function stub_record(string $kind, array $data): void
+/**
+ * Nobody knows how WHMCS behaves for the facts marked ASSUMED. True when this run plays the other way ("Else" in the spec).
+ * It also notes the fact, so that the bench repeats the test with it the other way.
+ */
+function otherwise(string $fact): bool
 {
-    WHMCS\Database\Capsule::table('stub_log')->insert(['kind' => $kind, 'data' => json_encode($data, JSON_UNESCAPED_SLASHES)]);
+    file_put_contents(getenv('BENCH_DIR') . '/met', "$fact\n", FILE_APPEND);
+    return @file_get_contents(getenv('BENCH_DIR') . '/other') === $fact;
+}
+
+function versionIs(string ...$versions): bool
+{
+    return in_array(getenv('WHMCS_VERSION'), $versions, true);
+}
+
+function setting(string $name): string
+{
+    return (string) Capsule::table('tblconfiguration')->where('setting', $name)->value('value');
+}
+
+/** E10, E11: WHMCS wants the strict mode of MySQL off, and some shops leave it on. */
+function databaseMode(): void
+{
+    Capsule::statement("SET SESSION sql_mode = '" . (otherwise('E11') ? 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO' : '') . "'");
+}
+
+/** Not the real cipher, which is not public: like the real one, text that was never encrypted comes back as garbage (L95). */
+function encrypt(string $text): string
+{
+    $salt = random_bytes(8);
+    return base64_encode($salt . ($text ^ str_pad('', strlen($text), hash('sha256', $salt, true))));
+}
+
+function decrypt(string $text): string
+{
+    $bytes = (string) base64_decode($text);
+    $cipher = substr($bytes, 8);
+    return $cipher ^ str_pad('', strlen($cipher), hash('sha256', substr($bytes, 0, 8), true));
 }
 
 function logModuleCall($module, $action, $requestString, $responseData, $processedData = '', $replaceVars = []): void
 {
-    stub_record('module', compact('module', 'action', 'requestString', 'responseData', 'processedData', 'replaceVars'));
+    if (setting('ModuleLog') !== 'on') { // M49
+        return;
+    }
+    $text = fn (mixed $value): string => str_replace($replaceVars, array_map(fn ($secret) => str_repeat('*', strlen($secret)), $replaceVars), is_scalar($value) ? (string) $value : print_r($value, true));
+    Capsule::table('tblmodulelog')->insert(['date' => date('Y-m-d H:i:s'), 'module' => $module, 'action' => $action, 'request' => $text($requestString), 'response' => $text($responseData), 'arrdata' => $text($processedData)]);
 }
 
 function logActivity($message, $clientId = 0): void
 {
-    stub_record('activity', compact('message', 'clientId'));
+    Capsule::table('tblactivitylog')->insert(['date' => date('Y-m-d H:i:s'), 'description' => $message, 'user' => 'System', 'userid' => $clientId, 'ipaddr' => '']);
 }
 
-function localAPI(string $command, array $values = []): array
+function localAPI(string $command, array $values = [], $admin = null): array
 {
-    if (file_exists(getenv('WHMCS_API_BROKEN_FLAG'))) {
-        return ['result' => 'error', 'message' => 'No admin'];
-    }
-    return match ($command) {
-        'GetConfigurationValue' => ['result' => 'success', 'setting' => $values['setting'], 'value' => ['SystemURL' => getenv('WHMCS_URL'), 'Language' => is_file(getenv('WHMCS_LANGUAGE_FILE')) ? file_get_contents(getenv('WHMCS_LANGUAGE_FILE')) : 'english'][$values['setting']]],
-        'GetClientsProducts' => stub_products((int) $values['serviceid']),
-        'UpdateClientProduct' => stub_update($values),
-        'SendEmail' => stub_email($values),
-        'DecryptPassword' => ['result' => 'success', 'password' => (string) base64_decode($values['password2'])],
-        'GetClientsDetails' => ['result' => 'success', 'client' => json_decode(WHMCS\Database\Capsule::table('stub_clients')->where('id', $values['clientid'])->first()->data, true)],
-        default => ['result' => 'error', 'message' => "The stand-in has no $command"],
-    };
+    return Api::run($command, $values);
 }
 
 function add_hook(string $point, int $priority, callable $work): void
 {
-    $GLOBALS['stub_hooks'][$point][] = $work;
+    $GLOBALS['hooks'][$point][$priority][] = $work;
 }
 
-function stub_products(int $id): array
+/** The themes call it for their links. */
+function routePath(string $route, ...$with): string
 {
-    $row = WHMCS\Database\Capsule::table('tblhosting')->where('id', $id)->first();
-    return ['result' => 'success', 'totalresults' => $row ? 1 : 0, 'products' => ['product' => $row ? [[
-        'id' => $row->id, 'clientid' => $row->userid, 'serverid' => $row->server, 'status' => $row->domainstatus,
-    ]] : []]];
+    return implode('/', ["/index.php?rp=/$route", ...$with]);
 }
 
-function stub_update(array $values): array
+/** @return array what the hooks answered, lower priority numbers first (L100) */
+function run_hook(string $point, array $vars): array
 {
-    $columns = ['status' => 'domainstatus', 'dedicatedip' => 'dedicatedip'];
-    $id = $values['serviceid'];
-    $change = [];
-    foreach ($values['unset'] ?? [] as $name) {
-        $change[$columns[$name]] = '';
+    $byPriority = $GLOBALS['hooks'][$point] ?? [];
+    ksort($byPriority);
+    return array_values(array_filter(array_map(fn (callable $work) => $work($vars), array_merge(...array_values($byPriority)))));
+}
+
+/** M50: WHMCS notes the modules with a hooks.php when Module Settings are saved, and loads those on every page. */
+function loadHooks(): void
+{
+    foreach (array_filter(explode(',', setting('ModuleHooks'))) as $module) {
+        require_once "/whmcs/modules/servers/$module/hooks.php";
     }
-    foreach (array_diff_key($values, ['serviceid' => 1, 'unset' => 1]) as $name => $value) {
-        $change[$columns[$name]] = $value;
-    }
-    $row = WHMCS\Database\Capsule::table('tblhosting')->where('id', $id);
-    $found = $row->exists();
-    $row->update($change);
-    return $found ? ['result' => 'success', 'serviceid' => $id] : ['result' => 'error', 'message' => 'Service ID Not Found'];
 }
 
-function stub_email(array $values): array
+/** E32 to E35: pages WHMCS shows instead of running the file somebody called. */
+function stopForEverybody(): void
 {
-    if (getenv('WHMCS_MAIL_BROKEN_FLAG') && file_exists(getenv('WHMCS_MAIL_BROKEN_FLAG'))) {
-        return ['result' => 'error', 'message' => 'Sending Failed. Please see documentation.'];
+    $page = function (string $text, int $status, string ...$headers): never {
+        // Without a status of its own, PHP answers 200.
+        $status === 200 || http_response_code($status);
+        array_map('header', $headers);
+        exit("<!DOCTYPE html><html><body><h1>$text</h1></body></html>");
+    };
+    if (setting('Version') !== getenv('WHMCS_VERSION')) {
+        $page('Down for Maintenance (Err2)<br>An upgrade is currently in progress', otherwise('E34') ? 200 : 503);
     }
-    $values['customvars'] = unserialize(base64_decode($values['customvars'] ?? base64_encode(serialize([]))), ['allowed_classes' => false]);
-    $values['sent'] = stub_smarty('string:' . $values['custommessage'], $values['customvars']);
-    stub_record('email', $values);
-    return ['result' => 'success'];
+    if (Capsule::table('tblbannedips')->where('ip', $_SERVER['REMOTE_ADDR'])->exists()) {
+        otherwise('E35') ? $page('Your IP has been banned', 200) : $page('', 302, 'Location: /banned.php');
+    }
+    if (setting('MaintenanceMode') === 'on' && otherwise('E32')) {
+        $page('Down for Maintenance', 200);
+    }
 }
 
-function stub_smarty(string $template, array $vars): string
-{
-    $smarty = class_exists('Smarty\Smarty') ? new Smarty\Smarty() : new Smarty();
-    $smarty->setCompileDir(sys_get_temp_dir() . '/smarty');
-    $smarty->assign($vars);
-    return $smarty->fetch($template);
+if (PHP_SAPI !== 'cli') {
+    set_exception_handler(function (Throwable $e): void {
+        while (ob_get_level()) {
+            ob_end_clean();
+        }
+        http_response_code(otherwise('E29') ? 200 : 500);
+        error_log("Uncaught {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        echo '<!DOCTYPE html><html><body><h1>Oops!</h1></body></html>';
+    });
+    databaseMode();
+    if (otherwise('E30')) {
+        echo "\xEF\xBB\xBF"; // the byte-order mark of somebody's hook file
+    }
+    stopForEverybody();
+    loadHooks();
 }

@@ -19,21 +19,27 @@ $raw = file_get_contents('php://input');
 
 if (str_starts_with($path, '/__fake/')) {
     $input = json_decode($raw, true) ?? [];
+    flock($lock, LOCK_EX);
     if ($path === '/__fake/reset') {
-        save(['services' => [], 'customers' => [], 'answers' => [], 'ready_after' => 0, 'sent_by' => 'deplo']);
+        // slow_reads: how many times reading a service in preparation fails. tell_first: the callback leaves before the billing reads "active".
+        save(['services' => [], 'customers' => [], 'answers' => [], 'ready_after' => 0, 'sent_by' => 'deplo', 'slow_reads' => 0, 'tell_first' => false, 'moving' => false]);
         answer(200, []);
     } elseif ($path === '/__fake/set') {
         save(array_merge(load(), $input));
         answer(200, []);
     } elseif ($path === '/__fake/event') {
         answer(200, sendEvent($input));
+    } elseif ($path === '/__fake/get') {
+        answer(200, load());
     }
     return;
 }
 
+flock($lock, LOCK_EX);
 $state = load();
 if ($canned = array_shift($state['answers'])) {
     save($state);
+    flock($lock, LOCK_UN);
     usleep(($canned['delay_ms'] ?? 0) * 1000);
     http_response_code($canned['status']);
     foreach ($canned['headers'] ?? [] as $name => $value) {
@@ -50,7 +56,6 @@ try {
     if (!str_starts_with($path, BASE . '/')) {
         throw new Refusal(404, 'not_found', 'billing', 'This address does not exist.');
     }
-    flock($lock, LOCK_EX);
     [$status, $body] = route($method, explode('/', substr($path, strlen(BASE) + 1)), $raw);
     answer($status, $body);
 } catch (Refusal $e) {
@@ -64,7 +69,7 @@ function load(): array
 
 function save(array $state): void
 {
-    file_put_contents(getenv('FAKE_STATE'), json_encode($state), LOCK_EX);
+    file_put_contents(getenv('FAKE_STATE'), json_encode($state));
 }
 
 function answer(int $status, array $body): void
@@ -86,6 +91,7 @@ function products(): array
         $product('n8n-large', 'n8n Large', 'app', 'n8n', ['cpu_millis' => 2000, 'memory_mb' => 4096, 'disk_gb' => 40]),
         $product('n8n-tiny', 'n8n Tiny', 'app', 'n8n', ['cpu_millis' => 500, 'memory_mb' => 512, 'disk_gb' => 1]),
         $product('wordpress', 'WordPress', 'app', 'wordpress', ['cpu_millis' => 1000, 'memory_mb' => 1024, 'disk_gb' => 10]),
+        $product('n8n-full', 'n8n Full', 'app', 'n8n', ['cpu_millis' => 64000, 'memory_mb' => 262144, 'disk_gb' => 9000]),
         $product('managed-s', 'Managed S', 'managed', null, ['cpu_millis' => 2000, 'memory_mb' => 6144, 'disk_gb' => 40]),
     ], null, 'id');
 }
@@ -108,7 +114,7 @@ function route(string $method, array $parts, string $raw): array
         "$method $first/$id" === 'GET usage/' => [200, usagePage()],
         "$method $first/$id" === 'POST services/' => create($input),
         "$method $first/$id" === 'GET services/' => [200, ['services' => servicesOf($_GET['customer_id'] ?? '')]],
-        "$method $first/$action" === 'GET services/' => [200, view(find($id))],
+        "$method $first/$action" === 'GET services/' => [200, view(read($id))],
         "$method $first/$action" === 'GET services/usage' => [200, usage(find($id))],
         "$method $first/$action" === 'POST services/login-link' => loginLink(find($id)),
         "$method $first" === 'POST services' => [200, view(change($id, (string) $action, $input))],
@@ -129,16 +135,26 @@ function create(array $input): array
         }
     }
     $product = products()[$input['product']] ?? throw new Refusal(422, 'product_not_found', 'provider', "The product {$input['product']} does not exist. Create it in Products or check the name in the billing.");
+    checkCustomer($customer);
+    if (isset($input['domain']) && ($product['mode'] === 'managed' || !preg_match('~^([a-z0-9-]+\.)+[a-z]{2,}$~', $input['domain']))) {
+        throw new Refusal(422, 'invalid_value', 'billing', "The domain {$input['domain']} cannot be used.");
+    }
     $same = json_encode([$input['product'], $customer['id'], $input['addons'] ?? [], $input['domain'] ?? null]);
     if ($known = $state['services'][$input['order_id']] ?? null) {
-        if ($known['same'] !== $same) {
+        $retried = $known['state'] === 'failed' && $known['customer_id'] === $customer['id'];
+        if ($known['same'] !== $same && !$retried) {
             throw new Refusal(409, 'order_conflict', 'billing', "Order {$input['order_id']} already exists with other data.");
         }
         $view = view(find($input['order_id']));
         if ($view['state'] === 'failed') {
-            $view = view(put(['state' => 'provisioning', 'error' => null, 'ready_on' => microtime(true) + $state['ready_after']] + $known));
+            put(['state' => 'provisioning', 'error' => null, 'product' => $product['id'], 'addons' => $input['addons'] ?? [],
+                'domain' => $input['domain'] ?? null, 'same' => $same, 'ready_on' => microtime(true) + $state['ready_after']] + $known);
+            $view = view(find($input['order_id']));
         }
         return [$view['state'] === 'provisioning' ? 202 : 200, $view];
+    }
+    if ($product['id'] === 'n8n-full') {
+        throw new Refusal(503, 'no_capacity', 'provider', 'No server has room for this product. Add a server or free some space.');
     }
     foreach (array_diff(array_keys($input['addons'] ?? []), $product['addons']) as $name) {
         throw new Refusal(422, 'addon_not_available', 'provider', "{$product['name']} does not sell the extra $name.");
@@ -167,6 +183,33 @@ function find(string $id): array
     return $service;
 }
 
+/** Reading, which can also fail, or come just after the callback. */
+function read(string $id): array
+{
+    $state = load();
+    $before = $state['services'][$id]['state'] ?? '';
+    if ($before === 'provisioning' && $state['slow_reads'] > 0) {
+        save(['slow_reads' => $state['slow_reads'] - 1] + $state);
+        $state['tell_first'] && sendEvent(['type' => 'service.ready', 'order_id' => $id]);
+        throw new Refusal(503, 'unavailable', 'deplo', 'Deplo could not answer.');
+    }
+    $service = find($id);
+    if ($state['tell_first'] && $before === 'provisioning' && $service['state'] === 'active') {
+        sendEvent(['type' => 'service.ready', 'order_id' => $id]);
+    }
+    return $service;
+}
+
+function checkCustomer(array $input): void
+{
+    if (isset($input['name']) && (trim($input['name']) === '' || mb_strlen($input['name']) > 200)) {
+        throw new Refusal(422, 'invalid_value', 'billing', 'The name of the customer cannot be used.');
+    }
+    if (isset($input['email']) && !filter_var($input['email'], FILTER_VALIDATE_EMAIL)) {
+        throw new Refusal(422, 'invalid_value', 'billing', "The email {$input['email']} cannot be used.");
+    }
+}
+
 function ready(array $service): array
 {
     $url = $service['mode'] === 'app' ? "https://{$service['app']}-{$service['order_id']}.apps.example.com" : null;
@@ -189,7 +232,7 @@ function view(array $service): array
         'addons' => (object) $service['addons'],
         'ips' => [['address' => $dedicated ? str_replace('113.10', '113.77', $service['ip']) : $service['ip'], 'kind' => $dedicated ? 'dedicated' : 'shared']],
         'staff_url' => "https://panel.example.com/extensions/hosting/customers?customer={$service['customer_id']}",
-    ] + array_diff_key($service, ['same' => 1, 'ready_on' => 1, 'ip' => 1]);
+    ] + array_diff_key($service, ['same' => 1, 'ready_on' => 1, 'ip' => 1, 'by_staff' => 1]);
 }
 
 function change(string $id, string $action, array $input): array
@@ -202,6 +245,9 @@ function change(string $id, string $action, array $input): array
     }
     if ($now === 'provisioning') {
         $refuse('service_not_ready', 'Deplo is still preparing this service.');
+    }
+    if (load()['moving']) {
+        $refuse('service_moving', 'Staff are moving this service to another server.', 'provider');
     }
     if ($action === 'terminate') {
         return match ($now) {
@@ -226,6 +272,9 @@ function change(string $id, string $action, array $input): array
         return $now === 'suspended' ? $service : put(['state' => 'suspended', 'suspended_at' => now()] + $service);
     }
     if ($action === 'unsuspend') {
+        if ($service['by_staff'] ?? false) {
+            $refuse('suspended_by_staff', 'Staff suspended this service, so only staff can start it again.', 'provider');
+        }
         return $now === 'active' ? $service : put(['state' => 'active', 'suspended_at' => null] + $service);
     }
     $new = $input['product'] ?? $service['product'];
@@ -280,6 +329,7 @@ function customer(string $id): array
 function updateCustomer(string $id, array $input): array
 {
     $activated = customer($id)['activated'];
+    checkCustomer($input);
     if (isset($input['email']) && $activated) {
         throw new Refusal(409, 'customer_activated', 'billing', 'The customer already activated the account: the email cannot change.');
     }
@@ -308,7 +358,7 @@ function sendEvent(array $input): array
     $service = put(match ($input['type']) {
         'service.ready' => ready($service),
         'service.failed' => ['state' => 'failed', 'error' => ['code' => 'deploy_failed', 'message' => 'The app did not start.', 'owner' => 'provider']] + $service,
-        'service.state_changed' => ['state' => $input['state']] + $service,
+        'service.state_changed' => ['state' => $input['state'], 'by_staff' => $input['state'] === 'suspended'] + $service,
         'service.deleted' => ['state' => 'deleted', 'deleted_at' => now()] + $service,
         'service.address_changed' => ['ip' => '198.51.113.10'] + $service,
         default => $service,

@@ -1,0 +1,318 @@
+<?php
+// From the order to the end of a service, the way WHMCS runs it: orders, payments, the cron, buttons.
+
+test('a whole life: pay, enter, suspend, reactivate, change plan, close', 'any', function () {
+    global $products, $real;
+    $real || fake('set', ['ready_after' => 1]);
+    $service = active();
+    same('success', press($service, 'Create'), 'creating again does no damage');
+
+    [$address, $refusal] = Pages::login($service);
+    has('https://', $address, "login link $refusal");
+
+    foreach (['Suspend', 'Suspend', 'Unsuspend', 'Unsuspend'] as $button) {
+        same('success', press($service, $button), $button);
+    }
+    Shop::editService($service, ['packageid' => Shop::product($products['large'])]);
+    same('success', press($service, 'Change Package'), 'plan changed');
+    $real || same('n8n-large', inDeplo($service)['product'], 'the plan in Deplo');
+
+    days(1);
+    same(false, str_starts_with(row($service)['lastupdate'], '0000'), 'usage saved');
+
+    same('success', press($service, 'Terminate'), 'closed');
+    same('success', press($service, 'Terminate'), 'closing again does no damage');
+    Shop::editService($service, ['packageid' => Shop::product($products['small'])]);
+    has('closed', press($service, 'Create'), 'a closed order is not created again');
+
+    if (otherwise('M39')) {
+        has('must be active', press($service, 'Cancel the closure'), 'WHMCS does not let staff press it');
+        return;
+    }
+    foreach ([1, 2] as $time) {
+        same('success', press($service, 'Cancel the closure'), "closure cancelled, time $time");
+        same('Suspended', status($service), 'suspended again');
+    }
+    same('success', press($service, 'Unsuspend'), 'and it starts');
+    has('not closing', press($service, 'Cancel the closure'), 'nothing to cancel');
+    same('Active', status($service), 'WHMCS did not change');
+    same('success', press($service, 'Terminate'), 'closed for good');
+});
+
+test('live: the callback of Deplo activates the order', 'live', function () {
+    global $products;
+    $order = order();
+    Shop::pay($order->invoice);
+    $service = $order->service;
+    try {
+        for ($i = 0; $i < 600 && !array_filter(logged('module'), fn ($entry) => $entry['action'] === 'Callback service.ready'); $i++) {
+            sleep(1);
+        }
+        same('Active', status($service), 'active by itself');
+        Shop::pay(Shop::upgradeProduct($service, Shop::product($products['large'])));
+        Shop::pay(Shop::upgradeOptions($service, ['deplo_dedicated_ips' => 1]));
+        same([], queue($service), 'a larger plan, then a dedicated IP');
+        for ($i = 0; $i < 180 && !row($service)['dedicatedip']; $i++) {
+            sleep(1);
+        }
+        same(true, (bool) filter_var(row($service)['dedicatedip'], FILTER_VALIDATE_IP), 'its address arrives by itself');
+    } finally {
+        same('success', press($service, 'Terminate'), 'closed');
+    }
+});
+
+test('each way to set up a product', 'fake', function () {
+    $order = order(['setup' => 'order']);
+    same('Active', status($order->service), 'at checkout');
+
+    $order = order(['setup' => 'payment']);
+    same([null, 'Pending'], [inDeplo($order->service), status($order->service)], 'not before the payment');
+    Shop::pay($order->invoice);
+    same('Active', status($order->service), 'at the payment');
+
+    $order = order(['setup' => 'on']);
+    Shop::pay($order->invoice);
+    same('Pending', status($order->service), 'paid, and waiting for the staff');
+    same('success', Shop::accept($order->id), 'accepted');
+    same('Active', status($order->service), 'when staff accept');
+
+    $order = order(['setup' => '']);
+    Shop::pay($order->invoice);
+    same('success', Shop::accept($order->id, create: false), 'accepted without creating');
+    same([null, 'Pending'], [inDeplo($order->service), status($order->service)], 'still not created');
+    same('success', press($order->service, 'Create'), 'by hand');
+    same('Active', status($order->service), 'when staff press Create');
+});
+
+test('accepting an order that already works', 'fake', function () {
+    $order = order();
+    Shop::pay($order->invoice);
+    same('success', Shop::accept($order->id), 'accepted');
+    same(['Active', []], [status($order->service), queue($order->service)], 'as it was');
+});
+
+test('accepting an order Deplo needs time for', 'fake', function () {
+    fake('set', ['ready_after' => 600, 'slow_reads' => 1]);
+    $order = order(['setup' => 'on']);
+    has('preparing', Shop::accept($order->id), 'what the staff read');
+    same(200, happens('service.ready', $order->service)['status'], 'callback');
+    same('Active', status($order->service), 'active');
+    // Under another name in the queue the entry stays, and only costs the staff a click.
+    otherwise('M28') || same([], queue($order->service), 'nothing left in the queue');
+    same('success', Shop::accept($order->id), 'accepting again');
+});
+
+test('still preparing: the callback activates the service later', 'fake', function () {
+    $service = preparing(['options' => ['deplo_dedicated_ips' => 1], 'client' => ['language' => 'english']]);
+    $read = Pages::login($service)[1];
+    has(otherwise('E65') ? 'must be active' : 'being prepared', $read, 'the customer knows');
+    same(200, happens('service.ready', $service)['status'], 'callback');
+    same('Active', status($service), 'active');
+    same('203.0.113.77', row($service)['dedicatedip'], 'its IP');
+    same([], logged('emails'), 'Deplo sends the activation link, not WHMCS');
+    same('success', press($service, 'Create'), 'creating again');
+});
+
+test('a service ready while WHMCS waits for it', 'fake', function () {
+    fake('set', ['ready_after' => 1]);
+    $from = microtime(true);
+    active();
+    same(true, microtime(true) - $from < 5, 'without waiting longer');
+});
+
+test('Create waits ten seconds, then lets the staff go on', 'fault', function () {
+    fake('set', ['ready_after' => 600]);
+    $order = order();
+    $from = microtime(true);
+    Shop::pay($order->invoice);
+    same(true, microtime(true) - $from < 14, 'no longer');
+    has('preparing', queue($order->service)['CreateAccount'], 'what the staff read');
+});
+
+test('a creation that fails', 'fake', function () {
+    $service = preparing();
+    same(200, happens('service.failed', $service)['status'], 'callback');
+    same('Pending', status($service), 'not active');
+    has('The app did not start.', notes()[0], 'staff can read why');
+    has('The app did not start.', Pages::adminService($service), 'and in the service page');
+    same('success', press($service, 'Create'), 'Create tries again');
+    same([], queue($service), 'and the queue is empty');
+});
+
+test('a creation that failed is sold again with another product', 'fake', function () {
+    $service = preparing();
+    happens('service.failed', $service);
+    Shop::editService($service, ['packageid' => Shop::product('wordpress')]);
+    same('success', press($service, 'Create'), 'started again');
+    same('wordpress', inDeplo($service)['product'], 'as the new product');
+});
+
+test('a creation that fails at once says why and how to go on', 'fault', function () {
+    $service = active();
+    $failed = array_merge(bodyOf(logged('module')[0]['response']), ['state' => 'failed', 'error' => ['code' => 'deploy_failed', 'message' => 'The app did not start.', 'owner' => 'provider']]);
+    answers(['status' => 202, 'body' => json_encode($failed)]);
+    same('Deplo could not create this service: The app did not start. Run Create again to retry.', press($service, 'Create'), 'message');
+});
+
+test('managed is ready at once', 'fake', function () {
+    $service = active(['product' => 'managed-s']);
+    same('203.0.113.77', row($service)['dedicatedip'], 'its IP');
+});
+
+test('the whole first month, then the second', 'fake', function () {
+    $service = active();
+    days(20);
+    same('Active', status($service), 'nothing to pay yet');
+    pay($service);
+    same(['Active', []], [status($service), queue($service)], 'renewed, and the module has nothing to do');
+    days(12);
+    same('Active', status($service), 'second month');
+});
+
+test('an overdue service is suspended, and starts again when it is paid', 'fake', function () {
+    $service = active();
+    days(20);
+    days(14);
+    same(['Suspended', 'Overdue on Payment'], [status($service), row($service)['suspendreason']], 'after the days of grace');
+    same('suspended', inDeplo($service)['state'], 'in Deplo');
+    same(['pay_url' => 'https://billing.example.com/clientarea.php?action=invoices'], lastRequest('SuspendAccount'), 'with the link to pay');
+    days(1);
+    same([], queue($service), 'the next day too');
+    pay($service);
+    same(['Active', 'active'], [status($service), inDeplo($service)['state']], 'started');
+});
+
+test('the link to pay only over HTTPS', 'fake', function () {
+    set('SystemURL', 'http://billing.example.com');
+    $service = active();
+    same('success', press($service, 'Suspend'), 'suspended');
+    same([], lastRequest('SuspendAccount'), 'no link');
+});
+
+test('a service nobody pays is closed, and can come back', 'fake', function () {
+    $service = active();
+    days(20);
+    days(14);
+    days(30);
+    same(['Terminated', 'closing'], [status($service), inDeplo($service)['state']], 'closed');
+    if (!otherwise('M39')) {
+        same('success', press($service, 'Cancel the closure'), 'the customer calls');
+        same(['Suspended', 'suspended'], [status($service), inDeplo($service)['state']], 'back');
+    }
+});
+
+test('an unpaid order that Deplo never had', 'fake', function () {
+    $order = order();
+    days(4);
+    same('Pending', status($order->service), 'nothing to suspend: a payment must still create it');
+    has('There is no service', queue($order->service)['SuspendAccount'], 'what the staff read');
+    days(30);
+    same('Terminated', status($order->service), 'closed in WHMCS');
+    $order = order();
+    Shop::editService($order->service, ['domainstatus' => 'Active']);
+    has('There is no service', press($order->service, 'Terminate'), 'one that should be there is a problem to see');
+});
+
+test('an unpaid order that Deplo is still preparing', 'fake', function () {
+    fake('set', ['ready_after' => 600, 'slow_reads' => 1]);
+    $service = order(['setup' => 'order'])->service;
+    days(4);
+    has('still preparing', queue($service)['SuspendAccount'], 'not yet');
+    same(200, happens('service.ready', $service)['status'], 'ready');
+    same('Active', status($service), 'active');
+    days(1);
+    same(['Suspended', 'suspended'], [status($service), inDeplo($service)['state']], 'the cron comes back every day');
+});
+
+test('a cancellation asked by the customer, now or at the end of the period', 'fake', function () {
+    [$now, $later] = [active(), active()];
+    Shop::requestCancellation($now, 'Immediate');
+    Shop::requestCancellation($later, 'End of Billing Period');
+    days(1);
+    same(['Cancelled', 'closing', 'Active'], [status($now), inDeplo($now)['state'], status($later)], 'the first day');
+    days(31);
+    same(['Cancelled', 'closing'], [status($later), inDeplo($later)['state']], 'the end of the period');
+});
+
+test('a cancellation that Deplo cannot do now', 'fake', function () {
+    $service = active();
+    Shop::requestCancellation($service, 'Immediate');
+    fake('set', ['moving' => true]);
+    days(0);
+    same('active', inDeplo($service)['state'], 'staff of Deplo are moving it');
+    fake('set', ['moving' => false]);
+    Cron::run();
+    days(1);
+    same(['Cancelled', 'closing'], [status($service), inDeplo($service)['state']], 'closed once it can');
+});
+
+test('an order cancelled, or marked as fraud, closes what works', 'fake', function () {
+    foreach (['Cancelled', 'Fraud'] as $why) {
+        $order = order(['setup' => 'order']);
+        Shop::close($order->id, $why);
+        same('closing', inDeplo($order->service)['state'], $why);
+    }
+});
+
+test('an order cancelled while Deplo prepares it is closed there too', 'fake', function () {
+    fake('set', ['sent_by' => 'billing']);
+    $service = preparing();
+    Shop::close((int) row($service)['orderid']);
+    $status = status($service);
+    same(200, happens('service.ready', $service)['status'], 'received');
+    same($status, status($service), 'as WHMCS left it');
+    same([], logged('emails'), 'nobody gets a link');
+    answers(refusal(503, 'unavailable', 'deplo', 'Deplo is busy.'));
+    Cron::run();
+    same('active', inDeplo($service)['state'], 'Deplo did not answer');
+    Cron::run();
+    same('closing', inDeplo($service)['state'], 'closed at the next run');
+    has('closed', notes()[0], 'the staff know');
+    $calls = count(logged('module'));
+    Cron::run();
+    same($calls, count(logged('module')), 'and then nothing more to do');
+});
+
+test('an order set back to pending and accepted again', 'fake', function () {
+    $order = order(['setup' => 'order']);
+    Shop::setBackToPending($order->id);
+    same('success', Shop::accept($order->id), 'accepted');
+    same(['Active', 'active'], [status($order->service), inDeplo($order->service)['state']], 'the same service');
+});
+
+test('the cron leaves alone a service that is open again', 'fake', function () {
+    $service = preparing();
+    $order = (int) row($service)['orderid'];
+    Shop::close($order);
+    happens('service.ready', $service);
+    Shop::setBackToPending($order);
+    Shop::accept($order);
+    Cron::run();
+    same(['Active', 'active'], [status($service), inDeplo($service)['state']], 'still there');
+});
+
+test('a deleted order is nothing for the callbacks', 'fake', function () {
+    $service = preparing();
+    $body = event('service.ready', $service);
+    Shop::delete((int) row($service)['orderid']);
+    same([200, 'No such service here'], callback($body), 'received');
+    Cron::run();
+    same([], notes(), 'nothing to say');
+});
+
+test('a fixed term ends', 'fake', function () {
+    global $db;
+    $service = active();
+    $db->exec('UPDATE tblproducts SET autoterminatedays = 10');
+    days(10);
+    same(['Terminated', 'closing'], [status($service), inDeplo($service)['state']], 'closed');
+});
+
+test('a daily run where one Deplo is off still does the rest', 'fake', function () {
+    [$off, $on] = [active(), active()];
+    Shop::editService($off, ['server' => 9]);
+    days(20);
+    days(14);
+    same(['Active', 'Suspended'], [status($off), status($on)], 'the second one is suspended');
+    has('Deplo does not answer', queue($off)['SuspendAccount'], 'the first one waits for the staff');
+});

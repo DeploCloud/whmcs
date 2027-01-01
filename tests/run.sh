@@ -3,26 +3,30 @@
 # calls a real Deplo instead of the stand-in, in one container.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-php=${PHP:-8.1}
-image=deplo-whmcs-bench:$php
+version=${WHMCS:-9.1}
+# Libraries and themes of each version: tests/whmcs/spec/environment.md, E2, E4, E5, E48
+case $version in
+  8.13) default_php=8.1 libraries="illuminate/database:7.12.0 smarty/smarty:3.1.48" tag=v8.13.9-release.1 themes="six twenty-one" ;;
+  9.0) default_php=8.3 libraries="illuminate/database:9.48.0 smarty/smarty:4.5.3" tag=v9.0.11-release.1 themes="six twenty-one nexus" ;;
+  9.1) default_php=8.4 libraries="illuminate/database:9.48.0 smarty/smarty:4.5.3" tag=v9.1.3-release.1 themes="six twenty-one nexus" ;;
+  *) echo "WHMCS is 8.13, 9.0 or 9.1" >&2; exit 2 ;;
+esac
+php=${PHP:-$default_php}
+libraries=${LIBRARIES:-$libraries}
+image=deplo-whmcs-bench:$version-$php-$(printf %s "$libraries" | cksum | cut -d' ' -f1)
 parts=${PARTS:-8}
 network=none
 [ -z "${1:-}" ] || parts=1
 [ -z "${DEPLO_URL:-}" ] || { parts=1; network=host; }
-if [ -n "${LIBRARIES:-}" ]; then
-  image=$image-$(printf %s "$LIBRARIES" | cksum | cut -d' ' -f1)
-  docker build -q -t "$image" --build-arg "PHP=$php" --build-arg "LIBRARIES=$LIBRARIES" "$root/tests" >/dev/null
-else
-  docker build -q -t "$image" --build-arg "PHP=$php" "$root/tests" >/dev/null
-fi
+docker build -q -t "$image" --build-arg "PHP=$php" --build-arg "LIBRARIES=$libraries" --build-arg "THEMES_TAG=$tag" \
+  --build-arg "THEMES=$themes" "$root/tests" >/dev/null
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 part() {
-  docker run --rm --memory 512m --network "$network" -e "PART=$1/$parts" \
+  docker run --rm --memory 512m --network "$network" -e "PART=$1/$parts" -e "WHMCS_VERSION=$version" \
     -e DEPLO_URL -e DEPLO_KEY -e DEPLO_PRODUCT -e DEPLO_BIGGER_PRODUCT -e DEPLO_CALLBACK_SECRET -e CALLBACK_PORT \
     -v "$root/modules:/whmcs/modules:ro" -v "$root/tests/whmcs/init.php:/whmcs/init.php:ro" \
-    -v "$root/tests/whmcs/Queue.php:/whmcs/Queue.php:ro" \
     -v "$root/tests:/tests:ro" "$image" php /tests/run.php "$2"
 }
 if [ "$parts" = 1 ]; then
