@@ -116,6 +116,13 @@ break run only against the stand-in. Plain `http` works only on `127.0.0.1`.
 To test the callbacks too, add `DEPLO_CALLBACK_SECRET` and `CALLBACK_PORT`: the bench listens there, and
 the callback address of the integration must lead to `/modules/servers/deplo/callback.php` on that port.
 
+The bench uses the network of the host. Where Docker remaps users that is not possible: put it on a Docker
+network that your reverse proxy is also on, with a name to call it by:
+
+```sh
+NETWORK=proxy DOCKER_ARGS="--name whmcs-bench" DEPLO_URL=... DEPLO_KEY=... tests/run.sh
+```
+
 `tests/contract.json` is the OpenAPI contract in one file. After a change of the contract:
 
 ```sh

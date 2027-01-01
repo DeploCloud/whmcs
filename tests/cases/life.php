@@ -300,6 +300,18 @@ test('an active service set back to pending, in an order then cancelled', 'fake'
     }
 });
 
+test('an active service of an order cancelled while Deplo is off', 'fault', function () {
+    foreach (['Cancelled', 'Fraud'] as $why) {
+        $service = active();
+        answers(refusal(503, 'unavailable', 'deplo', 'Deplo is off.'));
+        Shop::close((int) row($service)['orderid'], $why);
+        same('active', inDeplo($service)['state'], 'not closed yet');
+        Cron::run();
+        same('closing', inDeplo($service)['state'], $why);
+        same(true, in_array(status($service), ['Terminated', 'Cancelled', 'Fraud'], true), 'and in WHMCS');
+    }
+});
+
 test('an unpaid order cancelled is asked to Deplo once', 'fake', function () {
     $order = order();
     Shop::close($order->id);

@@ -66,10 +66,10 @@ test('each refusal of Deplo reaches the staff with who has to act', 'fake', func
 
 test('too many requests: waits as told, then goes on', 'fault', function () {
     $busy = refusal(429, 'rate_limited', 'billing', 'Too many requests.', ['Retry-After' => '1']);
-    answers($busy, $busy);
+    answers($busy, $busy, $busy, $busy);
     $from = microtime(true);
     $service = active();
-    same(true, microtime(true) - $from >= 2, 'waited');
+    same(true, microtime(true) - $from >= 4, 'waited');
     answers(refusal(503, 'unavailable', 'deplo', 'Deplo is still working on this service.', ['Retry-After' => '1']));
     same('success', press($service, 'Suspend'), 'Deplo was busy with the service');
     answers(refusal(429, 'rate_limited', 'billing', 'Too many requests.', ['Retry-After' => '3600']));

@@ -64,6 +64,18 @@ test('callback: the same event twice at the same moment', 'fake', function () {
     same(['Active', 1], [status($service), count(logged('emails'))], 'active, one email');
 });
 
+test('callback: the first events ever, all at the same moment', 'fake', function () {
+    global $db;
+    $service = active();
+    for ($i = 0; $i < 5; $i++) {
+        $db->exec('DROP TABLE IF EXISTS mod_deplo_events');
+        $bodies = array_map(fn (int $n) => event('service.address_changed', $service, $n), range(1, 5));
+        same([200], array_values(array_unique(array_column(callbacks($bodies), 0))), 'received');
+        same(1, count($db->query("SHOW KEYS FROM mod_deplo_events WHERE Key_name = 'PRIMARY'")->fetchAll()), 'the table has its key');
+        same([200, 'Already received'], callback($bodies[0]), 'and knows them');
+    }
+});
+
 test('callback: different events at the same moment', 'fake', function () {
     $service = active(['options' => ['deplo_dedicated_ips' => 1]]);
     $bodies = [event('service.state_changed', $service, 5, ['state' => 'suspended']), event('service.address_changed', $service, 6), event('service.usage_warning', $service, 7)];

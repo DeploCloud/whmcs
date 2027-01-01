@@ -42,11 +42,11 @@ final class Client
     {
         $json = $body === null ? '' : json_encode((object) $body, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         // The night job of WHMCS can wait a full minute, but not for every service. A person cannot.
-        $patience = fn (): int => $this->timeout !== null ? 0 : (PHP_SAPI === 'cli' ? 60 - self::$waited : 10);
+        $patience = fn (): int => $this->timeout !== null ? 0 : (PHP_SAPI === 'cli' ? 60 : 10) - self::$waited;
         for ($attempt = 1; ; $attempt++) {
             [$status, $answer, $retryAfter, $failure] = $this->send($method, $path, $json);
             $this->log($action, "$method {$this->base}$path\n$json", $status ? "HTTP $status\n$answer" : $failure, str_ends_with($path, '-link'));
-            if (!in_array($status, [429, 503], true) || $attempt === 3 || $retryAfter < 1 || $retryAfter > $patience()) {
+            if (!in_array($status, [429, 503], true) || $attempt === ($status === 429 ? 10 : 3) || $retryAfter < 1 || $retryAfter > $patience()) {
                 break;
             }
             self::$waited += $retryAfter;
@@ -102,8 +102,10 @@ final class Client
         if ($answer !== false) {
             return [curl_getinfo($http, CURLINFO_RESPONSE_CODE), $answer, $retryAfter, ''];
         }
+        // No connection in time: nothing was sent, so nothing is under way.
+        $sent = curl_getinfo($http, CURLINFO_PRETRANSFER_TIME) > 0;
         return [0, '', 0, match (curl_errno($http)) {
-            CURLE_OPERATION_TIMEDOUT => 'Deplo took too long to answer. It may still finish the work: try again in a minute, repeating is safe.',
+            $sent ? CURLE_OPERATION_TIMEDOUT : -1 => 'Deplo took too long to answer. It may still finish the work: try again in a minute, repeating is safe.',
             CURLE_SSL_CACERT, CURLE_SSL_PEER_CERTIFICATE => 'The certificate of the Deplo panel is not valid. Fix it, then try again.',
             default => 'Deplo does not answer. Check the server address in WHMCS and that Deplo is running, then try again.',
         }];

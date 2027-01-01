@@ -82,18 +82,8 @@ final class Callback
         if (Capsule::schema()->hasTable(self::TABLE)) {
             return;
         }
-        try {
-            Capsule::schema()->create(self::TABLE, function ($table) {
-                $table->engine = 'InnoDB';
-                $table->string('id', 191)->primary();
-                $table->integer('service_id');
-                $table->string('type', 64);
-                $table->bigInteger('created_at');
-            });
-        } catch (\Throwable $e) {
-            // Two first events at once: the other one made it.
-            Capsule::schema()->hasTable(self::TABLE) || throw $e;
-        }
+        // One statement: Laravel adds the primary key with a second one, and another event can write in between.
+        Capsule::statement('CREATE TABLE IF NOT EXISTS ' . self::TABLE . ' (id VARCHAR(191) NOT NULL PRIMARY KEY, service_id INT NOT NULL, type VARCHAR(64) NOT NULL, created_at BIGINT NOT NULL) ENGINE=InnoDB');
     }
 
     /** @return int[] the servers in WHMCS whose callback secret signed this body */
@@ -240,6 +230,11 @@ final class Callback
     private static function closeInDeplo(int $id): void
     {
         $service = Capsule::table('tblhosting')->where('id', $id)->first();
+        if ($service && $service->domainstatus === 'Active' && self::isClosed($id, 'Pending')) {
+            // Deplo did not answer while WHMCS cancelled the order, and WHMCS left the service active.
+            Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Terminated']);
+            $service->domainstatus = 'Terminated';
+        }
         if (!$service || !self::isClosed($id, $service->domainstatus)) {
             return;
         }

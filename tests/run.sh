@@ -17,7 +17,8 @@ image=deplo-whmcs-bench:$version-$php-$(printf %s "$libraries" | cksum | cut -d'
 parts=${PARTS:-${1:+1}}
 parts=${parts:-8}
 network=none
-[ -z "${DEPLO_URL:-}" ] || { parts=1; network=host; }
+# A Docker that remaps users refuses the network of the host: give a NETWORK of its own.
+[ -z "${DEPLO_URL:-}" ] || { parts=1; network=${NETWORK:-host}; }
 docker build -q -t "$image" --build-arg "PHP=$php" --build-arg "LIBRARIES=$libraries" --build-arg "THEMES_TAG=$tag" \
   --build-arg "THEMES=$themes" "$root/tests" >/dev/null
 
@@ -27,7 +28,7 @@ part() {
   docker run --rm --init --memory 512m --network "$network" -e "PART=$1/$parts" -e "WHMCS_VERSION=$version" \
     -e DEPLO_URL -e DEPLO_KEY -e DEPLO_PRODUCT -e DEPLO_BIGGER_PRODUCT -e DEPLO_CALLBACK_SECRET -e CALLBACK_PORT \
     -v "$root/modules:/whmcs/modules:ro" -v "$root/tests/whmcs/init.php:/whmcs/init.php:ro" \
-    -v "$root/tests:/tests:ro" "$image" php /tests/run.php "$2"
+    -v "$root/tests:/tests:ro" ${DOCKER_ARGS:-} "$image" php /tests/run.php "$2"
 }
 if [ "$parts" = 1 ]; then
   part 0 "${1:-}"
