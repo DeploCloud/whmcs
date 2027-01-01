@@ -13,10 +13,12 @@ $webPort = (int) getenv('CALLBACK_PORT') ?: random_int(20000, 39999);
 $fakePort = $webPort + 1;
 $settings = [
     'WHMCS_DB' => '/tmp/db.sock', 'WHMCS_LANGUAGE_FILE' => "$dir/language", 'WHMCS_URL' => 'https://billing.example.com/', 'WHMCS_MAIL_BROKEN_FLAG' => "$dir/mail-broken",
+    'WHMCS_API_BROKEN_FLAG' => "$dir/api-broken",
     'FAKE_STATE' => "$dir/fake.json", 'CALLBACK_URL' => "http://127.0.0.1:$webPort/modules/servers/deplo/callback.php",
     'DEPLO_KEY' => getenv('DEPLO_KEY') ?: 'dpk_bench_' . bin2hex(random_bytes(12)), 'DEPLO_CALLBACK_SECRET' => getenv('DEPLO_CALLBACK_SECRET') ?: 'cbs_bench_' . bin2hex(random_bytes(12)),
     'PHP_CLI_SERVER_WORKERS' => '4',
 ];
+touch($settings['WHMCS_API_BROKEN_FLAG'] . '.off');
 foreach ($settings as $name => $value) {
     putenv("$name=$value");
 }
@@ -85,6 +87,21 @@ function clientEdit(array $service, array $change): void
     $new = $change + $service['client'];
     foreach ($GLOBALS['stub_hooks']['ClientEdit'] ?? throw new Exception('no ClientEdit hook') as $hook) {
         $hook(['userid' => $service['userid'], 'olddata' => $service['client']] + $new);
+    }
+}
+
+/** Staff, or WHMCS itself, change the status without asking the module. */
+function setStatus(array $service, string $status): void
+{
+    global $db;
+    $db->prepare('UPDATE tblhosting SET domainstatus = ? WHERE id = ?')->execute([$status, $service['id']]);
+}
+
+/** The cron of WHMCS, which runs every five minutes. */
+function cron(): void
+{
+    foreach ($GLOBALS['stub_hooks']['AfterCronJob'] ?? throw new Exception('no AfterCronJob hook') as $hook) {
+        $hook([]);
     }
 }
 

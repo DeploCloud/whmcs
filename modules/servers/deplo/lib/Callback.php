@@ -15,6 +15,7 @@ final class Callback
         'service.address_changed' => ['service.address_changed'],
     ];
     private const STATUSES = ['suspended' => 'Suspended', 'active' => 'Active', 'closing' => 'Terminated'];
+    private const CLOSED = ['Terminated', 'Cancelled', 'Fraud'];
 
     /** @return array{int, string} HTTP status and a word for whoever reads the logs of Deplo */
     public static function receive(string $body, string $signature, int $now): array
@@ -29,8 +30,9 @@ final class Callback
             return [400, 'Not an event'];
         }
         try {
-            // The test also finds out whether WHMCS can save an event.
+            // The test also finds out whether WHMCS can save an event and lets a callback use its API.
             self::createTable();
+            $isTest && Service::whmcs('GetConfigurationValue', ['setting' => 'SystemURL']);
             $result = $isTest ? 'The connection works' : self::once($event, $servers);
             $status = 200;
         } catch (\Throwable $e) {
@@ -52,12 +54,13 @@ final class Callback
         }
     }
 
-    private static function createTable(): void
+    public static function createTable(): void
     {
         if (Capsule::schema()->hasTable(self::TABLE)) {
             return;
         }
         Capsule::schema()->create(self::TABLE, function ($table) {
+            $table->engine = 'InnoDB';
             $table->string('id', 191)->primary();
             $table->integer('service_id');
             $table->string('type', 64);
@@ -89,7 +92,7 @@ final class Callback
         if (!$found || (int) $found['id'] !== $id || !in_array((int) $found['serverid'], $servers, true)) {
             return 'No such service here';
         }
-        return Capsule::connection()->transaction(function () use ($event, $id, $found) {
+        $result = Capsule::connection()->transaction(function () use ($event, $id, $found) {
             $at = (int) strtotime($event['created_at']);
             $new = Capsule::table(self::TABLE)->insertOrIgnore(['id' => $event['id'], 'service_id' => $id, 'type' => $event['type'], 'created_at' => $at]);
             if (!$new) {
@@ -101,6 +104,50 @@ final class Callback
             self::apply($event, $id, $found);
             return 'Done';
         });
+        if (($url = Service::url($event['activation_url'] ?? null)) && !in_array($found['status'], self::CLOSED, true)) {
+            self::emailOnce($event['id'], $id, (int) $found['clientid'], $url, $result === 'Done');
+        }
+        return $result;
+    }
+
+    /** After everything else is saved: an email that does not leave is tried again without undoing the rest. */
+    private static function emailOnce(string $eventId, int $id, int $client, string $url, bool $first): void
+    {
+        $sent = ['id' => "$eventId-email", 'service_id' => $id, 'type' => 'email', 'created_at' => time()];
+        if (Capsule::table(self::TABLE)->where('id', $sent['id'])->exists()) {
+            return;
+        }
+        try {
+            $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
+            Service::emailActivationLink($id, $url, $language);
+        } catch (DeploError $e) {
+            $first && logActivity("Deplo: WHMCS could not send the activation link of service $id. Deplo tries again for a day. " . $e->getMessage(), $client);
+            throw $e;
+        }
+        Capsule::table(self::TABLE)->insertOrIgnore($sent);
+    }
+
+    /** Orders cancelled while Deplo was preparing them: WHMCS does not call the module for those. */
+    public static function closeCancelled(): void
+    {
+        if (!Capsule::schema()->hasTable(self::TABLE)) {
+            return;
+        }
+        foreach (Capsule::table(self::TABLE)->where('type', 'close')->get() as $row) {
+            $id = (int) $row->service_id;
+            $service = Capsule::table('tblhosting')->where('id', $id)->first();
+            if ($service && in_array($service->domainstatus, self::CLOSED, true)) {
+                try {
+                    $server = Capsule::table('tblservers')->where('id', $service->server)->first();
+                    (new Client(Service::connection($server)))->call('TerminateAccount', 'state', 'POST', "/services/$id/terminate");
+                } catch (DeploError) {
+                    // The next run tries again, and the module log has the reason.
+                    continue;
+                }
+                logActivity("Deplo: service $id was cancelled while Deplo was preparing it. Now it is closed there too.", (int) $service->userid);
+            }
+            Capsule::table(self::TABLE)->where('id', $row->id)->delete();
+        }
     }
 
     private static function overruled(string $type, int $id, int $at): bool
@@ -113,17 +160,18 @@ final class Callback
     {
         $service = $event['service'];
         $client = (int) $found['clientid'];
+        $closed = in_array($found['status'], self::CLOSED, true);
         switch ($event['type']) {
             case 'service.ready':
+                if ($closed) {
+                    Capsule::table(self::TABLE)->insertOrIgnore(['id' => "close-$id", 'service_id' => $id, 'type' => 'close', 'created_at' => time()]);
+                    break;
+                }
                 if (!self::overruled('service.address_changed', $id, (int) strtotime($event['created_at']))) {
                     Service::save($id, $service);
                 }
                 if ($found['status'] === 'Pending') {
                     Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Active']);
-                }
-                if ($url = Service::url($event['activation_url'] ?? null)) {
-                    $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
-                    Service::emailActivationLink($id, $url, $language);
                 }
                 break;
             case 'service.address_changed':
@@ -131,12 +179,13 @@ final class Callback
                 logActivity("Deplo: service $id has a new address. IP: " . Service::ips($service), $client);
                 break;
             case 'service.state_changed':
-                if ($status = self::STATUSES[$service['state']] ?? null) {
+                $status = self::STATUSES[$service['state']] ?? $found['status'];
+                if ($status !== $found['status'] && !($closed && $status === 'Terminated')) {
                     Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => $status]);
                 }
                 break;
             case 'service.deleted':
-                Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Terminated']);
+                $closed || Service::whmcs('UpdateClientProduct', ['serviceid' => $id, 'status' => 'Terminated']);
                 break;
             case 'service.failed':
                 logActivity("Deplo: service $id could not be created. " . ($service['error']['message'] ?? ''), $client);

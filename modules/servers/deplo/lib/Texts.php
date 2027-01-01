@@ -156,6 +156,12 @@ final class Texts
         return $chosen ?: (string) (localAPI('GetConfigurationValue', ['setting' => 'Language'])['value'] ?? '');
     }
 
+    /** A page follows the language the visitor chose, like the rest of WHMCS; without one, the profile. */
+    public static function page(?string $profile): array
+    {
+        return self::for(($_SESSION['Language'] ?? '') ?: $profile);
+    }
+
     public static function for(?string $language): array
     {
         return self::ALL[self::locale(self::language($language)) ?? 'en'];

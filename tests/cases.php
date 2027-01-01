@@ -562,9 +562,107 @@ test('callback: when the email does not leave, Deplo tries again', 'fake', funct
     $first = happens('service.ready', $service);
     unlink(getenv('WHMCS_MAIL_BROKEN_FLAG'));
     same(500, $first['status'], 'not received');
-    same('Pending', row($service)['domainstatus'], 'as before');
+    same('Active', row($service)['domainstatus'], 'the service works anyway');
+    has('could not send', logged('activity')[0]['message'], 'the staff know');
+    setStatus($service, 'Suspended');
     same(200, callback($first['body'])[0], 'second attempt');
-    same(['Active', 1], [row($service)['domainstatus'], count(logged('email'))], 'done once');
+    same(200, callback($first['body'])[0], 'third attempt');
+    same(['Suspended', 1, 1], [row($service)['domainstatus'], count(logged('email')), count(logged('activity'))], 'only the email, once');
+});
+
+test('callback: an order cancelled while Deplo prepares it is closed there too', 'fake', function () {
+    fake('set', ['ready_after' => 13, 'sent_by' => 'billing']);
+    $service = order();
+    has('preparing', whmcs('CreateAccount', $service), 'not ready yet');
+    setStatus($service, 'Cancelled');
+    sleep(3);
+    same(200, happens('service.ready', $service)['status'], 'received');
+    same('Cancelled', row($service)['domainstatus'], 'as WHMCS left it');
+    same([], logged('email'), 'nobody gets a link');
+    fake('set', ['answers' => [['status' => 503, 'body' => '{"error":{"code":"unavailable","message":"Deplo is busy.","owner":"deplo"}}']]]);
+    cron();
+    whmcs('ClientArea', $service);
+    same('active', deplo_state($service)['state'], 'Deplo did not answer');
+    cron();
+    same('closing', deplo_state($service)['state'], 'closed at the next run');
+    has('closed', logged('activity')[0]['message'], 'the staff know');
+    $calls = count(logged('module'));
+    cron();
+    same($calls, count(logged('module')), 'and then nothing more to do');
+});
+
+test('the cron leaves alone a service that is open again', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    setStatus($service, 'Cancelled');
+    happens('service.ready', $service);
+    setStatus($service, 'Active');
+    cron();
+    same('active', deplo_state($service)['state'], 'still there');
+});
+
+test('callback: a cancelled service stays cancelled', 'fake', function () {
+    foreach (['Cancelled', 'Fraud'] as $status) {
+        $service = order();
+        whmcs('CreateAccount', $service);
+        whmcs('TerminateAccount', $service);
+        setStatus($service, $status);
+        $later = ['created_at' => gmdate('Y-m-d\TH:i:s\Z', time() + 5)];
+        happens('service.state_changed', $service, ['state' => 'closing'] + $later);
+        same($status, row($service)['domainstatus'], 'closing');
+        happens('service.deleted', $service, $later);
+        same($status, row($service)['domainstatus'], 'deleted');
+    }
+});
+
+test('an unpaid order that Deplo never had can be closed', 'fake', function () {
+    $service = order();
+    has('There is no service', whmcs('SuspendAccount', $service), 'nothing to suspend: a payment must still create it');
+    same('success', whmcs('TerminateAccount', $service), 'nothing to close');
+    setStatus($service, 'Active');
+    has('There is no service', whmcs('TerminateAccount', $service), 'one that should be there is a problem to see');
+});
+
+test('the test of the connection prepares the table, or says what is missing', 'any', function () {
+    global $db;
+    $db->exec('DROP TABLE IF EXISTS mod_deplo_events');
+    same(true, whmcs('TestConnection')['success'], 'works');
+    same('InnoDB', $db->query("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_NAME = 'mod_deplo_events'")->fetchColumn(), 'with transactions');
+    $db->exec('DROP TABLE mod_deplo_events');
+    $db->exec("CREATE USER IF NOT EXISTS 'weak'@'localhost'");
+    $db->exec("GRANT SELECT, INSERT, UPDATE, DELETE ON whmcs.* TO 'weak'@'localhost'");
+    $root = WHMCS\Database\Capsule::connection()->getPdo();
+    WHMCS\Database\Capsule::connection()->setPdo(new PDO('mysql:dbname=whmcs;unix_socket=' . getenv('WHMCS_DB'), 'weak', '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]));
+    try {
+        has('CREATE', whmcs('TestConnection')['error'], 'the missing permission');
+    } finally {
+        WHMCS\Database\Capsule::connection()->setPdo($root);
+    }
+    same(true, whmcs('TestConnection')['success'], 'works again');
+});
+
+test('a page speaks the language the visitor chose', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    same('Open the panel', deplo_MetaData()['ServiceSingleSignOnLabel'], 'staff and cron');
+    $_SESSION['Language'] = 'french';
+    try {
+        same('fr', array_search(whmcs('ClientArea', $service)['vars']['deplo_text'], Deplo\Whmcs\Texts::ALL, true), 'not the one of the profile');
+        same(Deplo\Whmcs\Texts::ALL['fr']['enter_failed'], whmcs('ServiceSingleSignOn', $service, ['serverport' => '9'])['errorMsg'], 'errors too');
+        same(Deplo\Whmcs\Texts::ALL['fr']['open'], deplo_MetaData()['ServiceSingleSignOnLabel'], 'and the link of the sidebar');
+    } finally {
+        unset($_SESSION['Language']);
+    }
+});
+
+test('a client edited by API with only some fields', 'fake', function () {
+    $service = order();
+    whmcs('CreateAccount', $service);
+    foreach ($GLOBALS['stub_hooks']['ClientEdit'] as $hook) {
+        $hook(['userid' => $service['userid'], 'firstname' => 'Maria', 'olddata' => $service['client']]);
+    }
+    same(['name' => 'Maria Rossi', 'locale' => 'it'], lastRequest('ClientEdit'), 'the others as they were');
+    same([], logged('activity'), 'no trouble');
 });
 
 test('callback: deleted, usage warning, new address', 'fake', function () {
@@ -588,6 +686,9 @@ test('callback: deleted, usage warning, new address', 'fake', function () {
 
 test('callback: the test of the connection', 'fake', function () {
     same(200, happens('connection.test', ['id' => 0])['status'], 'received');
+    rename(getenv('WHMCS_API_BROKEN_FLAG') . '.off', getenv('WHMCS_API_BROKEN_FLAG'));
+    same(500, happens('connection.test', ['id' => 0])['status'], 'WHMCS refuses its own API to a callback');
+    rename(getenv('WHMCS_API_BROKEN_FLAG'), getenv('WHMCS_API_BROKEN_FLAG') . '.off');
     same(401, callback('{"id":"evt_a","type":"connection.test","created_at":"2026-12-25T10:00:00Z"}', null, null, 'guess')[0], 'only with the right secret');
 });
 

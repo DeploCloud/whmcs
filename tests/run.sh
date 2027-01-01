@@ -5,7 +5,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 php=${PHP:-8.1}
 image=deplo-whmcs-bench:$php
-parts=${PARTS:-4}
+parts=${PARTS:-8}
 network=none
 [ -z "${1:-}" ] || parts=1
 [ -z "${DEPLO_URL:-}" ] || { parts=1; network=host; }

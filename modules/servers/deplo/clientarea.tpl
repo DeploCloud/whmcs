@@ -3,20 +3,20 @@
 {/if}
 {if $deplo_state}
     <div class="row">
-        <div class="col-sm-5">{$deplo_text.status|escape:'html'}</div>
-        <div class="col-sm-7">{$deplo_state|escape:'html'}</div>
+        <div class="col-sm-5 text-right">{$deplo_text.status|escape:'html'}</div>
+        <div class="col-sm-7 text-left">{$deplo_state|escape:'html'}</div>
     </div>
 {/if}
 {if $deplo_url}
     <div class="row">
-        <div class="col-sm-5">{$deplo_text.address|escape:'html'}</div>
-        <div class="col-sm-7"><a href="{$deplo_url|escape:'html'}" target="_blank" rel="noopener">{$deplo_url|escape:'html'}</a></div>
+        <div class="col-sm-5 text-right">{$deplo_text.address|escape:'html'}</div>
+        <div class="col-sm-7 text-left"><a href="{$deplo_url|escape:'html'}" target="_blank" rel="noopener">{$deplo_url|escape:'html'}</a></div>
     </div>
 {/if}
 {if $deplo_ips}
     <div class="row">
-        <div class="col-sm-5">{$deplo_text.ip|escape:'html'}</div>
-        <div class="col-sm-7">{$deplo_ips|escape:'html'}</div>
+        <div class="col-sm-5 text-right">{$deplo_text.ip|escape:'html'}</div>
+        <div class="col-sm-7 text-left">{$deplo_ips|escape:'html'}</div>
     </div>
 {/if}
 {if $deplo_can_enter}

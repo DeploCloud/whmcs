@@ -24,7 +24,8 @@ function deplo_MetaData(): array
         'RequiresServer' => true,
         'DefaultSSLPort' => '443',
         'DefaultNonSSLPort' => '80',
-        'ServiceSingleSignOnLabel' => 'Open the panel',
+        // Customers read it in the sidebar, next to our own button.
+        'ServiceSingleSignOnLabel' => empty($_SESSION['Language']) ? 'Open the panel' : Texts::page(null)['open'],
     ];
 }
 
@@ -56,6 +57,11 @@ function deplo_TestConnection(array $params): array
         (new Client($params))->call('TestConnection', 'integration', 'GET', '/ping');
         if (trim($params['serveraccesshash'] ?? '') === '') {
             throw new DeploError('The key works. Now paste the callback secret of Deplo in "Access Hash", or orders in preparation never become active.');
+        }
+        try {
+            Callback::createTable();
+        } catch (\Throwable) {
+            throw new DeploError('The key works, but WHMCS cannot create the table mod_deplo_events. Give its database user the CREATE permission, then test again.');
         }
     });
     return ['success' => $result === 'success', 'error' => $result === 'success' ? '' : $result];
@@ -108,8 +114,16 @@ function deplo_UnsuspendAccount(array $params): string
 function deplo_TerminateAccount(array $params): string
 {
     return Service::command('TerminateAccount', function () use ($params) {
-        (new Client($params))->call('TerminateAccount', 'state', 'POST', Service::path($params, 'terminate'));
-        Callback::billingAsked((int) $params['serviceid']);
+        $id = (int) $params['serviceid'];
+        try {
+            (new Client($params))->call('TerminateAccount', 'state', 'POST', Service::path($params, 'terminate'));
+        } catch (DeploError $e) {
+            // WHMCS also closes the orders nobody paid, and Deplo never had those.
+            if ($e->reason !== 'service_not_found' || Capsule::table('tblhosting')->where('id', $id)->value('domainstatus') !== 'Pending') {
+                throw $e;
+            }
+        }
+        Callback::billingAsked($id);
     });
 }
 
@@ -165,7 +179,7 @@ function deplo_ServiceSingleSignOn(array $params): array
     if ($result === 'success' && $url !== '') {
         return ['success' => true, 'redirectTo' => $url];
     }
-    $texts = Texts::for($params['clientsdetails']['language'] ?? null);
+    $texts = Texts::page($params['clientsdetails']['language'] ?? null);
     return ['success' => false, 'errorMsg' => match ($problem) {
         'service_not_ready' => $texts['enter_not_ready'],
         'service_closed' => $texts['enter_closed'],
@@ -175,7 +189,7 @@ function deplo_ServiceSingleSignOn(array $params): array
 
 function deplo_ClientArea(array $params): array
 {
-    $texts = Texts::for($params['clientsdetails']['language'] ?? null);
+    $texts = Texts::page($params['clientsdetails']['language'] ?? null);
     $vars = [
         'deplo_state' => '', 'deplo_url' => '', 'deplo_ips' => '', 'deplo_can_enter' => false, 'deplo_message' => '',
         'deplo_service_id' => (int) $params['serviceid'], 'deplo_text' => $texts,

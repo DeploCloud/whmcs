@@ -2,6 +2,8 @@
 
 namespace Deplo\Whmcs;
 
+use WHMCS\Database\Capsule;
+
 /** What the functions of the module share: how a WHMCS service is told to Deplo, and back. */
 final class Service
 {
@@ -58,12 +60,26 @@ final class Service
         return is_string($url) && preg_match('~^https?://[^\s"\'<>]+$~i', $url) ? $url : '';
     }
 
-    /** Keeps the "Dedicated IP" of WHMCS equal to the main dedicated IP in Deplo, together with other changes. */
-    public static function save(int $serviceId, array $service, array $change = []): void
+    /** Keeps the "Dedicated IP" of WHMCS equal to the main dedicated IP in Deplo. */
+    public static function save(int $serviceId, array $service): void
     {
         $dedicated = array_filter($service['ips'] ?? [], fn (array $ip): bool => $ip['kind'] === 'dedicated');
-        $change += $dedicated ? ['dedicatedip' => reset($dedicated)['address']] : ['unset' => ['dedicatedip']];
-        self::whmcs('UpdateClientProduct', ['serviceid' => $serviceId] + $change);
+        $address = $dedicated ? reset($dedicated)['address'] : '';
+        if ($address !== (string) Capsule::table('tblhosting')->where('id', $serviceId)->value('dedicatedip')) {
+            self::whmcs('UpdateClientProduct', ['serviceid' => $serviceId] + ($address === '' ? ['unset' => ['dedicatedip']] : ['dedicatedip' => $address]));
+        }
+    }
+
+    /** A row of tblservers, with the names WHMCS gives to the functions of a module. */
+    public static function connection(object $server): array
+    {
+        return [
+            'serverhostname' => $server->hostname,
+            'serverip' => $server->ipaddress,
+            'serverpassword' => self::whmcs('DecryptPassword', ['password2' => $server->password])['password'] ?? '',
+            'serversecure' => !empty($server->secure),
+            'serverport' => $server->port,
+        ];
     }
 
     public static function emailActivationLink(int $serviceId, string $url, ?string $language): void

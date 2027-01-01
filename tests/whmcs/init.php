@@ -34,6 +34,9 @@ function logActivity($message, $clientId = 0): void
 
 function localAPI(string $command, array $values = []): array
 {
+    if (file_exists(getenv('WHMCS_API_BROKEN_FLAG'))) {
+        return ['result' => 'error', 'message' => 'No admin'];
+    }
     return match ($command) {
         'GetConfigurationValue' => ['result' => 'success', 'setting' => $values['setting'], 'value' => ['SystemURL' => getenv('WHMCS_URL'), 'Language' => is_file(getenv('WHMCS_LANGUAGE_FILE')) ? file_get_contents(getenv('WHMCS_LANGUAGE_FILE')) : 'english'][$values['setting']]],
         'GetClientsProducts' => stub_products((int) $values['serviceid']),

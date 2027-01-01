@@ -9,6 +9,7 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
 ## Install
 
 1. Download the latest release and copy `modules/servers/deplo` into the `modules/servers` folder of WHMCS.
+   Copy it: with a symbolic link the callbacks cannot find WHMCS.
 2. In Deplo, open **Settings > Hosting > Integrations** and connect a WHMCS billing. Copy the key and the callback
    secret. As callback address, give `https://<your WHMCS>/modules/servers/deplo/callback.php`.
 3. In WHMCS, add a server of type **Deplo Hosting**:
@@ -30,8 +31,8 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
 After an update that adds `hooks.php`, open the Module Settings of one Deplo product and press **Save
 Changes**: WHMCS looks for new hook files only then.
 
-The database user of WHMCS needs the `CREATE` permission the first time, to add the table
-`mod_deplo_events`. The test of the connection in Deplo checks this too.
+**Test Connection** also adds the table `mod_deplo_events`: the database user of WHMCS needs the `CREATE`
+permission that first time. Then test the connection from Deplo too: it proves that the callbacks arrive.
 
 ## Extras
 
@@ -60,8 +61,14 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
   its status here. WHMCS does not repeat the command to Deplo.
 - **A client edited in WHMCS** gets the new name and language in Deplo too. A new email arrives only
   until the customer activates the account: after that, Deplo keeps the one it has.
-- **Customers read** English, Italian, Spanish, German, French or Brazilian Portuguese, as set in their
-  WHMCS profile, or the language of your WHMCS when they never chose one. Any other language gets English.
+- **An order cancelled while Deplo is preparing it** is closed in Deplo by the cron of WHMCS, as soon as it
+  is ready.
+- **Terminate a service before you delete it**, or its client, in WHMCS: deleting does not reach any module,
+  and the service goes on in Deplo. To give a service to another client, move it in Deplo too.
+- **One service for each order line.** Deplo does not read the quantity of a "Scaling Service" product.
+- **Customers read** English, Italian, Spanish, German, French or Brazilian Portuguese, as
+  chosen on the page or set in their profile, or the language of your WHMCS when they never chose one. Any
+  other language gets English.
 - **No password** goes from WHMCS to Deplo or back. The key, login links and activation links never
   reach the module log.
 - **Resend activation link** is a button in the service page too.

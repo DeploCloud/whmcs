@@ -5,6 +5,17 @@ if (!defined('WHMCS')) {
     die('This file cannot be accessed directly');
 }
 
+add_hook('AfterCronJob', 1, function (): void {
+    foreach (['DeploError', 'Client', 'Texts', 'Service', 'Callback'] as $class) {
+        require_once __DIR__ . "/lib/$class.php";
+    }
+    try {
+        Deplo\Whmcs\Callback::closeCancelled();
+    } catch (Throwable $e) {
+        logActivity('Deplo: the cancelled orders were not checked. ' . get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
+    }
+});
+
 add_hook('ClientEdit', 1, function (array $vars): void {
     foreach (['DeploError', 'Client', 'Texts', 'Service', 'Customer'] as $class) {
         require_once __DIR__ . "/lib/$class.php";

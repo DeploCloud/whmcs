@@ -21,6 +21,8 @@ final class Customer
     public static function edited(array $vars): void
     {
         $userId = (int) $vars['userid'];
+        // Who changes a client by API can send only some fields.
+        $vars += $vars['olddata'] ?? [];
         $email = self::text($vars['email'] ?? '');
         $emailChanged = $email !== '' && isset($vars['olddata']['email']) && $email !== self::text($vars['olddata']['email']);
         $used = [];
@@ -32,7 +34,7 @@ final class Customer
                 continue;
             }
             try {
-                $deplo = new Client(self::connection($server), self::TIMEOUT);
+                $deplo = new Client(Service::connection($server), self::TIMEOUT);
                 $deplo->call('ClientEdit', 'id', 'PATCH', "/customers/$userId", self::nameAndLanguage($vars));
                 if ($emailChanged) {
                     // On its own: Deplo refuses it after the activation, and would refuse the name with it.
@@ -50,18 +52,6 @@ final class Customer
     {
         $locale = Texts::locale($client['language'] ?? null);
         return ['name' => self::text($client['firstname'] . ' ' . $client['lastname'])] + ($locale ? ['locale' => $locale] : []);
-    }
-
-    /** The same fields WHMCS gives to the functions of a module. */
-    private static function connection(object $server): array
-    {
-        return [
-            'serverhostname' => $server->hostname,
-            'serverip' => $server->ipaddress,
-            'serverpassword' => Service::whmcs('DecryptPassword', ['password2' => $server->password])['password'] ?? '',
-            'serversecure' => !empty($server->secure),
-            'serverport' => $server->port,
-        ];
     }
 
     private static function text(string $value): string
