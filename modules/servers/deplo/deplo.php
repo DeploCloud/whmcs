@@ -170,7 +170,7 @@ function deplo_ResendActivationLink(array $params): string
         }
         Callback::linkSent((int) $params['serviceid']);
         try {
-            Service::emailActivationLink((int) $params['serviceid'], $link['url'], $params['clientsdetails']['language'] ?? null);
+            Service::emailActivationLink((int) $params['serviceid'], (int) $params['userid'], $link['url']);
         } catch (DeploError $e) {
             throw new DeploError('The link is ready but WHMCS could not send the email. ' . $e->getMessage());
         }
@@ -262,6 +262,8 @@ function deplo_AdminServicesTabFields(array $params): array
 function deplo_UsageUpdate(array $params): void
 {
     $result = Service::command('UsageUpdate', function () use ($params) {
+        // Also here: the hook runs only if WHMCS found hooks.php.
+        Callback::closeCancelled();
         $client = new Client($params);
         $cursor = null;
         do {

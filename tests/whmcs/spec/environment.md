@@ -298,7 +298,7 @@ action". Source: `C/282965-client-area-custom-functions-when-service-is-suspende
 | Status | Most likely | Alternative |
 |---|---|---|
 | Active | called, shown | |
-| Pending, Suspended | **not certain at all**: the public evidence (E63) leans towards not called | called, shown |
+| Pending, Suspended | called, shown: public modules check the status inside `_ClientArea` ([Hostinger](https://github.com/hostinger/api-whmcs-plugin), [UpCloud](https://github.com/UpCloudLtd/upcloud-whmcs-module)) | not called, as for custom functions (E63) |
 | Terminated, Cancelled, Fraud | not called | called; Deplo says closed or not found |
 
 If it is not called unless Active: nobody ever sees "We are preparing your service", "Your service is suspended. Your data is safe." or

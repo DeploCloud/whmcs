@@ -150,7 +150,7 @@ test('a customer who turned off product emails', 'fake', function () {
     fake('set', ['sent_by' => 'billing']);
     $service = active(['client' => ['email_preferences' => '{"general":1,"product":0}']]);
     $result = press($service, 'Resend activation link');
-    otherwise('L91') || has('could not send', $result, 'the staff know');
+    has('turned off the product emails', $result, 'the staff know');
     same([], logged('emails'), 'WHMCS sends nothing');
 });
 

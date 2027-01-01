@@ -125,7 +125,8 @@ final class Api
             return self::error('Sending Failed. Please see documentation.');
         }
         if (empty($client['email_preferences'][$type])) { // L91
-            return otherwise('L91') ? ['result' => 'success'] : self::error('Sending Failed. Please see documentation.');
+            logActivity('No recipients provided for message');
+            return otherwise('L91') ? self::error('Sending Failed. Please see documentation.') : ['result' => 'success'];
         }
         foreach (run_hook('EmailPreSend', ['messagename' => '', 'relid' => $values['id'], 'mergefields' => $vars]) as $answer) { // L93
             if (!empty($answer['abortsend'])) {

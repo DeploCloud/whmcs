@@ -108,7 +108,7 @@ Source for meaning: DOCUMENTED [params]. `addonId`, `status`, `qty`, `model`, `s
 
 **M14. `username`.** Made when Create runs: the first 8 characters of the domain, with a number if taken, or 8 random characters with "Enable Random Usernames". DOCUMENTED [ordering]. `testdomain.com` gives `testdoma` (SEEN [pve122]). **With no domain it stays empty**; the official fix is to require a domain. DOCUMENTED [missing-username], staff SEEN [topic-233173]. The same for every product type.
 
-**M15. `password`.** 10 letters and digits, made before the first Create, also when the username stays empty. DOCUMENTED [params], SEEN [topic-170973]. For type Server/VPS the client types the root password in the cart. DOCUMENTED [products], SEEN [cart]
+**M15. `password`.** 10 letters and digits (since 9.1 as long as the minimum that staff chose, 12 by default), made before the first Create, also when the username stays empty. DOCUMENTED [params], SEEN [topic-170973]. For type Server/VPS the client types the root password in the cart. DOCUMENTED [products], SEEN [cart]
 
 **M16. `serverport`.** The custom port; else the default of `MetaData` for secure or not; else empty. SEEN: `1112` from a module with that default, empty or `NULL` from one without [ninja], [pve206]. The form shows the port with a box "Override with Custom Port". DOCUMENTED [servers]. For us: `"443"` or `"80"`, never empty.
 
@@ -172,7 +172,7 @@ DOCUMENTED [core], [welcome]
 
 **M27. Failure.** The status does not change and no customer email leaves. The action goes to the Module Queue, from cron, clients and staff alike. DOCUMENTED [queue]. An order that was being accepted stays `Pending`, with the title "Order Accept Encountered Problems". SEEN [topic-298106]
 
-**M28. Module Queue.** Never repeated by itself. Staff use Retry, Retry All, Mark Resolved; the same action run with success elsewhere resolves the item. DOCUMENTED [queue]. A module can close its own item with `WHMCS\Module\Queue::resolve($serviceType, $serviceId, $module, $moduleAction)`. DOCUMENTED that the method exists, the same in 8.13 and 9.0 [class-queue]. The values for us, ASSUMED: `'service', 12, 'deplo', 'CreateAccount'`. Else: `create` or `hosting`. Breaks: the call would match nothing.
+**M28. Module Queue.** Never repeated by itself. Staff use Retry, Retry All, Mark Resolved; the same action run with success elsewhere resolves the item. DOCUMENTED [queue]. A module can close its own item with `WHMCS\Module\Queue::resolve($serviceType, $serviceId, $module, $moduleAction)`. DOCUMENTED that the method exists, the same in 8.13 and 9.0 [class-queue]. The values for us: `'service', 12, 'deplo', 'CreateAccount'`. DOCUMENTED [getmodulequeue](https://developers.whmcs.com/api-reference/getmodulequeue/)
 
 **M29. Activity log.** `Module Suspend Successful - Service ID: 12`, `Module Terminate Successful - Service ID: 12`, `Cron Job: Suspending Service - Service ID: 12`, `Cron Job: Terminating Service - Service ID: 12` (DOCUMENTED [suspensions], [terminations]). `Running Module Create on Accept Pending Order`, `Module Create Failed - Service ID: 106 - Error: <text>` (SEEN [topic-298106]). `Module Create Successful` and the `Failed` forms of the others follow the pattern: ASSUMED. Breaks: nothing.
 
@@ -252,7 +252,7 @@ DOCUMENTED [core], [welcome]
 
 ## 8. Addons, groups, servers
 
-**M51. Product addons** can use a server module since 7.2, with the module chosen on the addon. DOCUMENTED [addons]. They call the same functions with the **parent's** `serviceid` (DOCUMENTED [params]) and `addonId` > 0 (the key is SEEN, the value for an addon ASSUMED. Else: 0. Breaks: badly, closing the addon would close the parent service). "Add-On Feature" addons are a separate kind, for cPanel and Plesk. DOCUMENTED [addons]
+**M51. Product addons** can use a server module since 7.2, with the module chosen on the addon. DOCUMENTED [addons]. They call the same functions with the **parent's** `serviceid` (DOCUMENTED [params]), `addonId` > 0 and a `model` of the class `Addon`. DOCUMENTED [migration guide, archived](https://web.archive.org/web/2021/https://docs.whmcs.com/Provisioning_Modules_and_Addons_Developer_Migration_Guide). "Add-On Feature" addons are a separate kind, for cPanel and Plesk. DOCUMENTED [addons]
 
 **M52. Server groups.** The group on the product decides: "least full" server, or fill the default one until its maximum. DOCUMENTED [server-groups]. The server is picked when the service is made, and staff can pick another one on accept. DOCUMENTED [orders]
 
@@ -267,15 +267,14 @@ DOCUMENTED [core], [welcome]
 To check on a real WHMCS, in this order.
 
 1. **M18**: is `tblservers.accesshash` already encrypted on 9.0, and do old rows stay plain after an update to 9.1?
-2. **M28**: the exact values that `Queue::resolve` wants.
+2. **M50**: that the hooks of `hooks.php` run. One author says that on 9.0.6 they never did for a server module, SEEN [ispconfig-connect](https://github.com/wadejbeckett/ispconfig-connect-whmcs). Edit a client: the module log must show `ClientEdit`.
 3. **M48**: what a bandwidth limit of 0 looks like.
 4. **M36**: which server the loader uses, and what Save does to a product that is no longer listed.
 5. **M39**: admin buttons on a `Terminated` service.
 6. **M41, M46**: login and `ClientArea` for services that are not Active.
-7. **M51**: `addonId` really above 0 for an addon. Our guard depends on it.
-8. **M19**: the value of a Yes/No option.
+7. **M19**: the value of a Yes/No option.
 
-## Bugs visible in the module
+## Bugs seen in the module while writing this (fixed since)
 
 Read on 2027-01-01, at d6be87b. **Since then:** B1, B2 and B3 are fixed, B4 and B6 are in the README, B5 waits for a real WHMCS.
 

@@ -47,9 +47,11 @@ Spec for the simulator, versions 8.13 and 9.0. Checked on 2027-01-01. Where noth
 
 **L15. A `Pending` service in such an order.** ASSUMED: its status becomes `Cancelled` or `Fraud` with no module call. Else: it stays `Pending`. Breaks: see B1; with the alternative, `service.ready` would also make it `Active`.
 
-**L136. A `Suspended` service in such an order.** The page speaks only of active services. ASSUMED: its status changes with no module call, like L15. Else: Terminate runs. Breaks: the service stays suspended in Deplo for ever, and nobody knows.
+**L136. A `Suspended` service in such an order.** The page speaks only of active services. ASSUMED: its status changes with no module call, like L15. Else: it stays `Suspended`. Breaks: the service stays suspended in Deplo for ever, and nobody knows.
 
 **L137. Hooks of a closed order.** `CancelOrder` and `FraudOrder` run with `orderid`, "prior to the change of status actually occurring". DOCUMENTED [dev: shopping cart](https://developers.whmcs.com/hooks-reference/shopping-cart/)
+
+**L139. Two other ways to close an order.** The status menu in the page of the order runs no module command. SEEN, staff [community: 249749](https://whmcs.community/topic/249749-how-to-cancel-order-without-deleting-service/). Cancelling many orders at once changed only the order. SEEN [community: 301315](https://whmcs.community/topic/301315-bulk-orders-cancellation-is-not-effective/). An active service stays active in both systems.
 
 **L16. Set Back to Pending** sets the order and all its services to `Pending`. No module call is mentioned. DOCUMENTED [docs: order-management](https://docs.whmcs.com/8-13/orders/order-management/)
 
@@ -182,7 +184,7 @@ Else: another order. Breaks: nothing, each call to Deplo stands alone.
 
 **L67. Call.** `localAPI($command, $values, $admin)`. The admin name is optional since 7.2. Answer: an array with `result` = `success`, or `error` and `message`. DOCUMENTED [dev: internal-api](https://developers.whmcs.com/api/internal-api/)
 
-**L68. Without an admin name.** From a hook it works: a public `ClientEdit` hook does it. SEEN [github: sitearrow/whmcshooks](https://github.com/sitearrow/whmcshooks). From module functions, from **`callback.php`** and in the cron: ASSUMED the same. Else: it fails for lack of an admin. Breaks: every event of Deplo would answer 500 and nothing would become Active.
+**L68. Without an admin name.** From a hook it works: a public `ClientEdit` hook does it. SEEN [github: sitearrow/whmcshooks](https://github.com/sitearrow/whmcshooks). The admin name is optional since 7.2, also in a file that only includes `init.php`. DOCUMENTED [dev: internal-api](https://developers.whmcs.com/api/internal-api/), staff [requests](https://requests.whmcs.com/idea/remove-the-required-admin-parameter-from-localapi). If it failed for lack of an admin: Breaks: every event of Deplo would answer 500 and nothing would become Active.
 
 **L69. Unknown parameters are ignored without an error.** `GetClientsProducts` with a `status` filter returned everything. SEEN [community: 295318](https://whmcs.community/topic/295318-passing-parameter-to-internal-api/). For the other commands ASSUMED. Else: an error. Breaks: nothing, we send only documented ones.
 
@@ -236,7 +238,9 @@ Else: another order. Breaks: nothing, each call to Deplo stands alone.
 
 **L90. Email preferences.** A client can turn off the types general, invoice, support, product, domain, affiliate. Only Email Verification and Password Reset are always sent. DOCUMENTED [docs: general-settings-other](https://docs.whmcs.com/8-13/system/general-settings/general-settings-other/) [docs: profile-tab](https://docs.whmcs.com/8-13/clients/client-profile/profile-tab/)
 
-**L91. Our email to a client who turned off `product`.** ASSUMED: not sent, and the answer is `Sending Failed…`. Else: not sent with `success`, or sent. Breaks: with an error, the whole `service.ready` event is undone (B2). With a false success, the client never gets the link and nobody knows.
+**L91. Our email to a client who turned off `product`.** The activity log says "No recipients provided for message". DOCUMENTED [docs: no-recipients-errors](https://docs.whmcs.com/9-0/troubleshooting/troubleshoot-email/no-recipients-errors/). `localAPI` answered `success` to a user who had that line. SEEN [community: 299860](https://whmcs.community/topic/299860-problem-with-custom-email-template/); ASSUMED the same for our kind of email. Else: `Sending Failed…`. The module reads `email_preferences` first and tells the staff.
+
+**L138. Contacts.** Contacts with the category Product get a copy of these emails, the activation link too. DOCUMENTED [docs: contacts-tab](https://docs.whmcs.com/9-1/clients/client-profile/contacts-tab/)
 
 **L92. Sent emails are stored** in `tblemails` with their text and shown to staff on the client's Emails tab; only password reset and email verification are left out. DOCUMENTED [docs: emails-tab](https://docs.whmcs.com/8-13/clients/client-profile/emails-tab/). That the client sees ours in their email history is ASSUMED. Else: staff only. Breaks: nothing, but the activation link can be read there until used.
 
@@ -334,7 +338,7 @@ Check these first on the day a real WHMCS is at hand.
 
 `schema.sql` has the tables, `Shop.php` orders, payments, upgrades and edits (sections 1, 3, 4, 6), `Cron.php` the cron (2), `Api.php` the local API (5).
 
-- **Both ways**, one at a time, in every test that meets them: L10, L13, L15, L36, L41, L52, L74, L77, L78, L91, L106.
+- **Both ways**, one at a time, in every test that meets them: L10, L13, L15, L36, L41, L52, L74, L77, L78, L91, L106, L136.
 - **L68 is not one of them:** if a callback could not use the API, nothing could work. One test checks that Deplo then hears an error.
 - **Not simulated:** real payment gateways, credit, taxes, pro rata amounts, late fees, the emails of WHMCS itself, the fraud check, credit notes of 9.0, payment reversals (L43), the date of Override Auto-Suspend, domains.
 

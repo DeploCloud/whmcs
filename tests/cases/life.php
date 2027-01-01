@@ -98,7 +98,7 @@ test('accepting an order Deplo needs time for', 'fake', function () {
     same(200, happens('service.ready', $order->service)['status'], 'callback');
     same('Active', status($order->service), 'active');
     // Under another name in the queue the entry stays, and only costs the staff a click.
-    otherwise('M28') || same([], queue($order->service), 'nothing left in the queue');
+    same([], queue($order->service), 'nothing left in the queue');
     same('success', Shop::accept($order->id), 'accepting again');
 });
 
@@ -337,7 +337,26 @@ test('two services paid together, and Deplo ends the second later', 'fake', func
     has('still working', queue($service)['UnsuspendAccount'], 'not now');
     same(200, happens('service.state_changed', $service, ['state' => 'active'])['status'], 'then Deplo tells');
     same('Active', status($service), 'active');
-    otherwise('M28') || same([], queue($service), 'and nothing left to do');
+    same([], queue($service), 'and nothing left to do');
+});
+
+test('the cancelled order holds a suspended service of another module', 'fake', function () {
+    $service = active();
+    $other = active(['client' => (int) row($service)['userid']]);
+    Shop::editService($other, ['orderid' => row($service)['orderid'], 'server' => 10, 'domainstatus' => 'Suspended']);
+    Shop::close((int) row($service)['orderid']);
+    Cron::run();
+    same(['closing', 'active'], [inDeplo($service)['state'], inDeplo($other)['state']], 'only ours is closed');
+    same([], notes(), 'nothing to say of the other');
+});
+
+test('a shop where WHMCS never loaded hooks.php still closes what was cancelled', 'fake', function () {
+    $service = preparing();
+    Shop::close((int) row($service)['orderid']);
+    happens('service.ready', $service);
+    $GLOBALS['hooks'] = [];
+    days(1);
+    same('closing', inDeplo($service)['state'], 'with the daily usage');
 });
 
 test('an order set back to pending and accepted again', 'fake', function () {

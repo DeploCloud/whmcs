@@ -7,10 +7,10 @@ final class Shop
 {
     private const OVERDUE = 'Overdue on Payment';
 
-    /** Text of a client is saved with HTML entities (L105). */
+    /** Text of a client is saved with HTML entities (L105), JSON as it is. */
     private static function encoded(array $values): array
     {
-        return array_map(fn ($value) => is_string($value) ? htmlspecialchars($value, ENT_QUOTES) : $value, $values);
+        return array_map(fn ($value) => is_string($value) && !str_starts_with($value, '{') ? htmlspecialchars($value, ENT_QUOTES) : $value, $values);
     }
 
     /** Every text column, which MySQL gives no default. */
@@ -157,7 +157,7 @@ final class Shop
         foreach (self::services($order) as $service) {
             if ($service->domainstatus === 'Active') {
                 self::terminate($service->id, 'Cancelled');
-            } elseif (($service->domainstatus === 'Pending' && !otherwise('L15')) || $service->domainstatus === 'Suspended') {
+            } elseif (($service->domainstatus === 'Pending' && !otherwise('L15')) || ($service->domainstatus === 'Suspended' && !otherwise('L136'))) {
                 Capsule::table('tblhosting')->where('id', $service->id)->update(['domainstatus' => $status]);
             }
         }

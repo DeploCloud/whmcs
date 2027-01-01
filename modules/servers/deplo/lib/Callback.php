@@ -188,8 +188,7 @@ final class Callback
             // The row comes first: a second delivery waits for it, and an email that fails takes it away again.
             Capsule::connection()->transaction(function () use ($sent, $id, $client, $url) {
                 if (Capsule::table(self::TABLE)->insertOrIgnore($sent)) {
-                    $language = Service::whmcs('GetClientsDetails', ['clientid' => $client])['client']['language'] ?? null;
-                    Service::emailActivationLink($id, $url, $language);
+                    Service::emailActivationLink($id, $client, $url);
                 }
             });
         } catch (DeploError $e) {
@@ -261,10 +260,10 @@ final class Callback
         logActivity("Deplo: service $id was closed in WHMCS. Now it is closed in Deplo too.", (int) $service->userid);
     }
 
-    /** When an order is cancelled WHMCS may leave its pending services as they are. */
+    /** When an order is cancelled WHMCS may leave the services that are not active as they are. */
     private static function isClosed(int $id, string $status): bool
     {
-        if ($status !== 'Pending') {
+        if (!in_array($status, ['Pending', 'Suspended'], true)) {
             return in_array($status, self::CLOSED, true);
         }
         $order = Capsule::table('tblorders')->where('id', Capsule::table('tblhosting')->where('id', $id)->value('orderid'))->value('status');
@@ -288,7 +287,7 @@ final class Callback
     {
         try {
             Capsule::table('tblmodulequeue')->where(['service_id' => $id, 'module_name' => 'deplo', 'completed' => 0])
-                ->where('module_action', 'like', '%create%')->update(['last_attempt_error' => $problem]);
+                ->where('module_action', 'CreateAccount')->update(['last_attempt_error' => $problem]);
         } catch (\Throwable $e) {
             logModuleCall('deplo', 'Module Queue', $id, get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
         }
@@ -310,10 +309,10 @@ final class Callback
     {
         $service = $event['service'];
         $client = (int) $found['clientid'];
-        $closed = self::isClosed($id, $found['status']);
+        $closed = in_array($found['status'], self::CLOSED, true);
         switch ($event['type']) {
             case 'service.ready':
-                if ($closed) {
+                if (self::isClosed($id, $found['status'])) {
                     // Not closeLater(): if this cannot be saved, Deplo has to send the event again.
                     Capsule::table(self::TABLE)->insertOrIgnore(['id' => "close-$id", 'service_id' => $id, 'type' => 'close', 'created_at' => self::milliseconds('now')]);
                     break;
@@ -330,7 +329,7 @@ final class Callback
                 logActivity("Deplo: service $id has a new address. IP: " . Service::ips($service), $client);
                 break;
             case 'service.state_changed':
-                if ($closed && Capsule::table(self::TABLE)->where('id', "close-$id")->exists()) {
+                if (self::isClosed($id, $found['status']) && Capsule::table(self::TABLE)->where('id', "close-$id")->exists()) {
                     // The cron is about to close it.
                     break;
                 }

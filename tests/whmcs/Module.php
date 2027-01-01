@@ -45,7 +45,7 @@ final class Module
             $params = $answer + $params;
         }
         $result = self::text(fn () => "{$module}_$function"($with + $params));
-        $queue = [otherwise('M28') ? 'hosting' : ($addon ? 'addon' : 'service'), $addon ?? $id, $module, $function];
+        $queue = [$addon ? 'addon' : 'service', $addon ?? $id, $module, $function];
         if ($result !== 'success') { // M27, M30
             logActivity("Module $name Failed - Service ID: $id - Error: $result", $params['userid']);
             Queue::add(...[...$queue, $result]);

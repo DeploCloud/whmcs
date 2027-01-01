@@ -89,7 +89,7 @@ test('callback: while WHMCS changes the entry of the queue', 'fake', function ()
     $db->exec("UPDATE tblmodulequeue SET num_retries = num_retries + 1 WHERE service_id = $service");
     same(200, callbacks([event('service.ready', $service)], meanwhile: fn () => $db->commit())[0][0], 'received');
     same('Active', status($service), 'status');
-    otherwise('M28') || same([], queue($service), 'nothing for the staff');
+    same([], queue($service), 'nothing for the staff');
 });
 
 test('callback: it arrives while WHMCS waits for Create', 'fake', function () {
@@ -140,9 +140,10 @@ test('callback: when the email does not leave, Deplo tries again', 'fake', funct
 test('callback: a customer who turned off product emails still gets the service', 'fake', function () {
     fake('set', ['sent_by' => 'billing']);
     $service = preparing(['client' => ['email_preferences' => '{"general":1,"product":0}']]);
-    same(otherwise('L91') ? 200 : 500, happens('service.ready', $service)['status'], 'the email did not leave');
+    same(500, happens('service.ready', $service)['status'], 'the email did not leave');
     same('Active', status($service), 'active');
-    otherwise('L91') || has('could not send', notes()[0], 'the staff know');
+    has('turned off the product emails', implode(notes()), 'the staff know');
+    same([], logged('emails'), 'nothing is sent');
 });
 
 test('callback: a cancelled service stays cancelled', 'fake', function () {
@@ -267,6 +268,22 @@ test('callback: ready for a service deleted in WHMCS', 'fake', function () {
     Shop::delete((int) row($service)['orderid']);
     same(200, happens('service.ready', $service)['status'], 'received');
     has('close it in Deplo', notes()[0], 'the staff know');
+});
+
+test('callback: an old event after each command of the billing', 'fake', function () {
+    foreach ([[[], 'Suspend', 'active', 'Suspended'], [['Suspend'], 'Unsuspend', 'suspended', 'Active'], [[], 'Terminate', 'active', 'Terminated'], [['Terminate'], 'Cancel the closure', 'closing', 'Suspended']] as [$before, $button, $old, $status]) {
+        $service = active();
+        foreach ([...$before, $button] as $press) {
+            $press === 'Cancel the closure' && otherwise('M39') ? Shop::editService($service, ['domainstatus' => 'Active']) : null;
+            usleep(3000);
+            $now = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.v\Z');
+            $body = happens('service.state_changed', $service, ['only_build' => true, 'state' => $old, 'created_at' => $now])['body'];
+            usleep(3000);
+            fake('set', ['services' => [$service => ['state' => ['Suspend' => 'active', 'Unsuspend' => 'suspended', 'Terminate' => 'active', 'Cancel the closure' => 'closing'][$press], 'by_staff' => false] + inDeplo($service)]]);
+            same('success', press($service, $press), $press);
+        }
+        same([200, $status], [callback($body)[0], status($service)], "an old \"$old\" after $button");
+    }
 });
 
 test('callback: two events of the same second', 'fake', function () {

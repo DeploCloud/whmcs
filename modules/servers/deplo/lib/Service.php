@@ -91,9 +91,14 @@ final class Service
         ];
     }
 
-    public static function emailActivationLink(int $serviceId, string $url, ?string $language): void
+    public static function emailActivationLink(int $serviceId, int $clientId, string $url): void
     {
-        $texts = Texts::for($language);
+        $client = self::whmcs('GetClientsDetails', ['clientid' => $clientId])['client'] ?? [];
+        // WHMCS answers "success" and sends nothing.
+        if (isset($client['email_preferences']['product']) && !$client['email_preferences']['product']) {
+            throw new DeploError('This client turned off the product emails: turn them on in the profile of the client, then press Resend activation link.');
+        }
+        $texts = Texts::for($client['language'] ?? null);
         self::whmcs('SendEmail', [
             'id' => $serviceId,
             'customtype' => 'product',

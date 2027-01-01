@@ -27,10 +27,12 @@ Needs PHP 8.1 or later with cURL, and a Deplo installed with `--hosting`.
    **Deplo product** from the menu.
    For a Managed product, untick **Require Domain**: Deplo refuses an order with a domain.
 6. Leave the welcome email of the product empty: Deplo writes to the customer when the service is
-   ready. If in Deplo you chose "the billing sends it", the module sends the link through WHMCS.
+   ready. If in Deplo you chose "the billing sends it", the module sends the link through WHMCS, and the contacts
+   of the client who receive product emails get it too.
 
 After an update that adds `hooks.php`, open the Module Settings of one Deplo product and press **Save
-Changes**: WHMCS looks for new hook files only then.
+Changes**: WHMCS looks for new hook files only then. To check that it did, edit a client who has a Deplo service
+with the Module Log on: a `ClientEdit` line must appear.
 
 **Test Connection** also adds the table `mod_deplo_events`: the database user of WHMCS needs the `CREATE`
 permission that first time. Then test the connection from Deplo too: it proves that the callbacks arrive.

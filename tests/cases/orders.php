@@ -163,3 +163,11 @@ test('daily usage, page after page, only on this server', 'fake', function () {
     days(1);
     same(1, count(notes()), 'a disabled server is not asked');
 });
+
+test('daily usage that repeats the same page ends', 'fault', function () {
+    active();
+    $page = ['status' => 200, 'body' => '{"usage":[],"next_cursor":"1"}'];
+    answers($page, $page, $page, $page);
+    days(1);
+    same(2, count(array_filter(logged('module'), fn (array $call) => $call['action'] === 'UsageUpdate' && str_contains($call['response'], 'next_cursor":"1"'))), 'two pages, the second like the first');
+});
