@@ -99,7 +99,7 @@ function products(): array
 
 function now(): string
 {
-    return gmdate('Y-m-d\TH:i:s\Z');
+    return (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.v\Z');
 }
 
 function route(string $method, array $parts, string $raw): array

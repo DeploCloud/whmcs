@@ -278,6 +278,16 @@ test('an order cancelled while Deplo prepares it is closed there too', 'fake', f
     same($calls, count(logged('module')), 'and then nothing more to do');
 });
 
+test('a suspended service of a cancelled order is closed in Deplo too', 'fake', function () {
+    foreach (['Cancelled', 'Fraud'] as $why) {
+        $service = active();
+        same('success', Module::command($service, 'SuspendAccount'), 'suspended');
+        Shop::close((int) row($service)['orderid'], $why);
+        Cron::run();
+        same('closing', inDeplo($service)['state'], $why);
+    }
+});
+
 test('an order set back to pending and accepted again', 'fake', function () {
     $order = order(['setup' => 'order']);
     Shop::setBackToPending($order->id);

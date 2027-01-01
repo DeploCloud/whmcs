@@ -63,7 +63,7 @@ decides which ones it accepts. Do not sell Deplo as a WHMCS *product addon*: the
 - **A client edited in WHMCS** gets the new name and language in Deplo too. A new email arrives only
   until the customer activates the account: after that, Deplo keeps the one it has.
 - **An order cancelled while Deplo is preparing it** is closed in Deplo by the cron of WHMCS, as soon as it
-  is ready. The same for a service cancelled while Deplo could not close it.
+  is ready. The same for a service cancelled while Deplo could not close it, and for a suspended one in an order you cancel.
 - **Terminate a service before you delete it**, or its client, in WHMCS: deleting does not reach any module,
   and the service goes on in Deplo. To give a service to another client, move it in Deplo too.
 - **One service for each order line.** To sell quantities choose "Multiple Services". With "Scaling Service"

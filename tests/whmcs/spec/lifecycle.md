@@ -49,6 +49,8 @@ Spec for the simulator, versions 8.13 and 9.0. Checked on 2027-01-01. Where noth
 
 **L136. A `Suspended` service in such an order.** The page speaks only of active services. ASSUMED: its status changes with no module call, like L15. Else: Terminate runs. Breaks: the service stays suspended in Deplo for ever, and nobody knows.
 
+**L137. Hooks of a closed order.** `CancelOrder` and `FraudOrder` run with `orderid`, "prior to the change of status actually occurring". DOCUMENTED [dev: shopping cart](https://developers.whmcs.com/hooks-reference/shopping-cart/)
+
 **L16. Set Back to Pending** sets the order and all its services to `Pending`. No module call is mentioned. DOCUMENTED [docs: order-management](https://docs.whmcs.com/8-13/orders/order-management/)
 
 **L17. Delete Order** deletes the order, its services and its invoice. By API only a `Cancelled` or `Fraud` order can be deleted. DOCUMENTED [docs: order-management](https://docs.whmcs.com/8-13/orders/order-management/) [dev: deleteorder](https://developers.whmcs.com/api-reference/deleteorder/)

@@ -20,13 +20,20 @@ test('names with quotes, ampersands and accents arrive as they were typed', 'fak
     same(false, str_contains($html, '<srl>'), 'and are only text in the page of the staff');
 });
 
+test('a client without a name is called like the company, and a name too long is cut', 'fake', function () {
+    $service = active(['client' => ['firstname' => '', 'lastname' => '', 'companyname' => 'Rossi & Figli']]);
+    same('Rossi & Figli', lastRequest('CreateAccount')['customer']['name'], 'company');
+    Shop::editClient((int) row($service)['userid'], ['lastname' => str_repeat('è', 250)]);
+    same(str_repeat('è', 200), lastRequest('ClientEdit')['name'], 'cut');
+});
+
 test('create leaves out an unknown language', 'fake', function () {
     active(['client' => ['language' => 'turkish']]);
     same(false, isset(lastRequest('CreateAccount')['customer']['locale']), 'no language');
 });
 
 test('a name or an email Deplo cannot use', 'fault', function () {
-    foreach ([['firstname' => '', 'lastname' => ''], ['firstname' => str_repeat('a', 300)], ['email' => 'not an address']] as $client) {
+    foreach ([['firstname' => '', 'lastname' => ''], ['email' => 'not an address']] as $client) {
         $order = order(['client' => $client]);
         Shop::pay($order->invoice);
         has('Fix it in WHMCS', queue($order->service)['CreateAccount'] ?? '', json_encode($client));

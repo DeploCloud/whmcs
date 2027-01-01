@@ -51,7 +51,9 @@ final class Customer
     private static function nameAndLanguage(array $client): array
     {
         $locale = Texts::locale($client['language'] ?? null);
-        return ['name' => self::text($client['firstname'] . ' ' . $client['lastname'])] + ($locale ? ['locale' => $locale] : []);
+        // Deplo wants a name, and takes 200 characters.
+        $name = self::text($client['firstname'] . ' ' . $client['lastname']) ?: self::text($client['companyname'] ?? '');
+        return ['name' => mb_substr($name, 0, 200)] + ($locale ? ['locale' => $locale] : []);
     }
 
     private static function text(string $value): string

@@ -61,7 +61,7 @@ final class Callback
     {
         try {
             self::createTable();
-            Capsule::table(self::TABLE)->updateOrInsert(['id' => $id], ['service_id' => $serviceId, 'type' => $type, 'created_at' => time()]);
+            Capsule::table(self::TABLE)->updateOrInsert(['id' => $id], ['service_id' => $serviceId, 'type' => $type, 'created_at' => self::milliseconds('now')]);
         } catch (\Throwable $e) {
             logModuleCall('deplo', 'Callback table', '', get_class($e) . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
         }
@@ -78,7 +78,7 @@ final class Callback
                 $table->string('id', 191)->primary();
                 $table->integer('service_id');
                 $table->string('type', 64);
-                $table->integer('created_at');
+                $table->bigInteger('created_at');
             });
         } catch (\Throwable $e) {
             // Two first events at once: the other one made it.
@@ -128,7 +128,7 @@ final class Callback
         $result = Capsule::connection()->transaction(function () use ($event, $id, &$found) {
             // One event of a service at a time, starting from what the one before left.
             $found['status'] = Capsule::table('tblhosting')->where('id', $id)->lockForUpdate()->value('domainstatus');
-            $at = (int) strtotime($event['created_at']);
+            $at = self::milliseconds($event['created_at']);
             $new = Capsule::table(self::TABLE)->insertOrIgnore(['id' => $event['id'], 'service_id' => $id, 'type' => $event['type'], 'created_at' => $at]);
             if (!$new) {
                 return 'Already received';
@@ -155,7 +155,7 @@ final class Callback
     /** After everything else is saved: an email that does not leave is tried again without undoing the rest. */
     private static function emailOnce(string $eventId, int $id, int $client, string $url, bool $first): void
     {
-        $sent = ['id' => "$eventId-email", 'service_id' => $id, 'type' => 'email', 'created_at' => time()];
+        $sent = ['id' => "$eventId-email", 'service_id' => $id, 'type' => 'email', 'created_at' => self::milliseconds('now')];
         try {
             // The row comes first: a second delivery waits for it, and an email that fails takes it away again.
             Capsule::connection()->transaction(function () use ($sent, $id, $client, $url) {
@@ -170,13 +170,29 @@ final class Callback
         }
     }
 
+    /** Two events of a service can be of the same second. */
+    private static function milliseconds(string $when): int
+    {
+        return (int) (new \DateTimeImmutable($when))->format('Uv');
+    }
+
+    /** Before WHMCS closes an order: it runs Terminate only for the active services. */
+    public static function orderClosing(int $order): void
+    {
+        $suspended = Capsule::table('tblhosting')->where(['orderid' => $order, 'domainstatus' => 'Suspended'])
+            ->whereIn('server', Capsule::table('tblservers')->where('type', 'deplo')->select('id'));
+        foreach ($suspended->get() as $service) {
+            self::closeLater((int) $service->id);
+        }
+    }
+
     /** The cron closes the service in Deplo, if it is still closed in WHMCS then. */
     public static function closeLater(int $id): void
     {
         self::remember("close-$id", $id, 'close');
     }
 
-    /** A service cancelled while Deplo was preparing it, which WHMCS does not tell, or when Deplo could not close it. */
+    /** Services closed in WHMCS that Deplo was not told about, or could not close then. */
     public static function closeCancelled(): void
     {
         if (!Capsule::schema()->hasTable(self::TABLE)) {
@@ -193,7 +209,7 @@ final class Callback
                     // The next run tries again, and the module log has the reason.
                     continue;
                 }
-                logActivity("Deplo: service $id was cancelled before Deplo could close it. Now it is closed there too.", (int) $service->userid);
+                logActivity("Deplo: service $id was closed in WHMCS. Now it is closed in Deplo too.", (int) $service->userid);
             }
             Capsule::table(self::TABLE)->where('id', $row->id)->delete();
         }
@@ -236,10 +252,10 @@ final class Callback
             case 'service.ready':
                 if ($closed) {
                     // Not closeLater(): if this cannot be saved, Deplo has to send the event again.
-                    Capsule::table(self::TABLE)->insertOrIgnore(['id' => "close-$id", 'service_id' => $id, 'type' => 'close', 'created_at' => time()]);
+                    Capsule::table(self::TABLE)->insertOrIgnore(['id' => "close-$id", 'service_id' => $id, 'type' => 'close', 'created_at' => self::milliseconds('now')]);
                     break;
                 }
-                if (!self::overruled('service.address_changed', $id, (int) strtotime($event['created_at']))) {
+                if (!self::overruled('service.address_changed', $id, self::milliseconds($event['created_at']))) {
                     Service::save($id, $service);
                 }
                 if ($found['status'] === 'Pending') {

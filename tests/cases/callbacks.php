@@ -230,6 +230,15 @@ test('callback: every order of arrival ends the same', 'fake', function () {
     }
 });
 
+test('callback: two events of the same second', 'fake', function () {
+    $service = active();
+    $at = gmdate('Y-m-d\TH:i:', time() + 60);
+    $before = happens('service.state_changed', $service, ['only_build' => true, 'created_at' => $at . '07.100Z', 'state' => 'suspended'])['body'];
+    $after = happens('service.state_changed', $service, ['only_build' => true, 'created_at' => $at . '07.900Z', 'state' => 'active'])['body'];
+    same([200, 200], [callback($after)[0], callback($before)[0]], 'received');
+    same('Active', status($service), 'the last thing that happened');
+});
+
 test('callback: a service moved to another Deplo does not listen to the old one', 'fake', function () {
     $service = active();
     Shop::editService($service, ['server' => 9]);

@@ -148,9 +148,10 @@ final class Shop
         return $result ?? 'success';
     }
 
-    /** Cancel Order, or Set as Fraud (L14, L15, L41, L136). */
+    /** Cancel Order, or Set as Fraud (L14, L15, L41, L136, L137). */
     public static function close(int $order, string $status = 'Cancelled'): void
     {
+        run_hook($status === 'Fraud' ? 'FraudOrder' : 'CancelOrder', ['orderid' => $order]);
         Capsule::table('tblorders')->where('id', $order)->update(['status' => $status]);
         Capsule::table('tblinvoices')->where('id', Capsule::table('tblorders')->where('id', $order)->value('invoiceid'))->where('status', 'Unpaid')->update(['status' => 'Cancelled']);
         foreach (self::services($order) as $service) {
