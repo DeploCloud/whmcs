@@ -81,6 +81,11 @@ function deplo_CreateAccount(array $params): string
         } catch (DeploError) {
             // The order went through: the callback tells the end.
         }
+        // Or it already told it, while this was waiting.
+        $waiting = ($params['status'] ?? '') === 'Pending' && $service['state'] === 'provisioning';
+        if ($waiting && Capsule::table('tblhosting')->where('id', (int) $params['serviceid'])->value('domainstatus') === 'Active') {
+            return;
+        }
         if ($service['state'] !== 'active') {
             throw new DeploError(match ($service['state']) {
                 'provisioning' => 'Deplo is preparing this service. It becomes active by itself in a few minutes: there is nothing to do.',
